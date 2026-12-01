@@ -7168,7 +7168,12 @@ create fresh nodes by design (they do not inherit
 side-table entries in tinygrad either), and the post-apply passes
 (`close_store_ends`, `pm_fix_deviceless`) run after the range tables are no
 longer consulted, so `stage_reduce_prologue`/`stage_prologue_in_body` were the
-only rebuilds that needed the carry.
+only rebuilds that needed the carry. The remaining caches were checked too: the
+JIT keeps captured plans in memory keyed by the run signature (no
+content-keyed disk reuse), and freeze keys kernels by the compiled `elf_key`,
+external buffers by the FNV of their bytes and views by
+`(base, offset, nbytes, dtype)` — all artifact-based, so no further identity gap
+was found.
 
 Separate issue observed while bisecting, not fixed here: a 5-axis reduce of an
 expanded weighted view (`sum` over five axes) panics in
