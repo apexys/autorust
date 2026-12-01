@@ -356,8 +356,7 @@ fn main() {
                     eprintln!("LOSS {l:.6}");
                 }
             };
-            let (cold, samples) =
-                measure(|| run(&mut jit, &mut plan, &mut sess), warmup, iters);
+            let (cold, samples) = measure(|| run(&mut jit, &mut plan, &mut sess), warmup, iters);
             emit(
                 "mnist_train",
                 &device,
@@ -397,8 +396,7 @@ fn main() {
                 // re-schedule the output and measure that instead of the step.
                 let _ = out.to_list::<f32>(sess);
             };
-            let (cold, samples) =
-                measure(|| run(&mut jit, &mut plan, &mut sess), warmup, iters);
+            let (cold, samples) = measure(|| run(&mut jit, &mut plan, &mut sess), warmup, iters);
             emit(
                 "vit_infer",
                 &device,
@@ -452,8 +450,7 @@ fn main() {
                     eprintln!("LOSS {l:.6}");
                 }
             };
-            let (cold, samples) =
-                measure(|| run(&mut jit, &mut plan, &mut sess), warmup, iters);
+            let (cold, samples) = measure(|| run(&mut jit, &mut plan, &mut sess), warmup, iters);
             emit(
                 "vit_train",
                 &device,

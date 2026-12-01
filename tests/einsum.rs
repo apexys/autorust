@@ -5,9 +5,7 @@ use autorust::engine::session::Session;
 use autorust::tensor::{Ctx, Tensor};
 
 fn t(ctx: &Ctx, len: usize, shape: &[i64], seed: f32) -> Tensor {
-    let data: Vec<f32> = (0..len)
-        .map(|i| ((i as f32) * 0.17 + seed).sin())
-        .collect();
+    let data: Vec<f32> = (0..len).map(|i| ((i as f32) * 0.17 + seed).sin()).collect();
     Tensor::from_slice(ctx, &data, None, Some("INTERP")).reshape(shape)
 }
 

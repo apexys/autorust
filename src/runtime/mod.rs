@@ -12,6 +12,10 @@ pub(crate) mod cl_sys;
 #[cfg(feature = "backend_cl")]
 pub mod clblast;
 // The packed CPU GEMM serves every host-memory backend, not only `RUST`.
+#[cfg(feature = "backend_cl")]
+pub mod cl_optim;
+#[cfg(feature = "backend_vk")]
+pub mod coopmat;
 #[cfg(any(
     feature = "backend_rust",
     feature = "backend_clang",
@@ -27,17 +31,12 @@ pub mod cublas;
     feature = "backend_cuda",
     any(target_os = "linux", target_os = "windows")
 ))]
+pub mod cuda_conv_tc;
+#[cfg(all(
+    feature = "backend_cuda",
+    any(target_os = "linux", target_os = "windows")
+))]
 pub mod cuda_flash;
-#[cfg(all(
-    feature = "backend_cuda",
-    any(target_os = "linux", target_os = "windows")
-))]
-pub mod cuda_flash_train;
-#[cfg(all(
-    feature = "backend_cuda",
-    any(target_os = "linux", target_os = "windows")
-))]
-pub mod cuda_optim;
 #[cfg(all(
     feature = "backend_cuda",
     any(target_os = "linux", target_os = "windows")
@@ -57,18 +56,17 @@ pub mod cuda_flash_tc;
     feature = "backend_cuda",
     any(target_os = "linux", target_os = "windows")
 ))]
-pub mod cuda_reduce;
+pub mod cuda_flash_train;
 #[cfg(all(
     feature = "backend_cuda",
     any(target_os = "linux", target_os = "windows")
 ))]
-pub mod cuda_conv_tc;
-#[cfg(feature = "backend_cl")]
-pub mod cl_optim;
-#[cfg(feature = "backend_vk")]
-pub mod vk_optim;
-#[cfg(feature = "backend_vk")]
-pub mod vk_reduce;
+pub mod cuda_optim;
+#[cfg(all(
+    feature = "backend_cuda",
+    any(target_os = "linux", target_os = "windows")
+))]
+pub mod cuda_reduce;
 pub mod device;
 pub mod interp;
 #[cfg(all(
@@ -97,14 +95,10 @@ pub mod ops_interp;
 pub mod ops_metal;
 #[cfg(feature = "backend_rayon")]
 pub mod ops_rayon;
-#[cfg(feature = "backend_vk")]
-pub mod coopmat;
-#[cfg(feature = "backend_vk")]
-pub mod ops_vk;
-#[cfg(feature = "backend_vk")]
-pub mod vk_sys;
 #[cfg(feature = "backend_rust")]
 pub mod ops_rust;
+#[cfg(feature = "backend_vk")]
+pub mod ops_vk;
 #[cfg(feature = "backend_rayon")]
 pub mod ray_kernel;
 #[cfg(feature = "backend_rayon")]
@@ -116,3 +110,9 @@ pub mod ray_value;
     any(target_os = "linux", target_os = "windows")
 ))]
 pub mod sage_flash;
+#[cfg(feature = "backend_vk")]
+pub mod vk_optim;
+#[cfg(feature = "backend_vk")]
+pub mod vk_reduce;
+#[cfg(feature = "backend_vk")]
+pub mod vk_sys;

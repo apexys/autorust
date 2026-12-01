@@ -21,11 +21,11 @@ use std::rc::Rc;
 use crate::dtype::DTypeId;
 use crate::renderer::spirv::{self, Caps, VkModule, VkUopRenderer};
 use crate::runtime::buffer::OpaqueT;
+use crate::runtime::coopmat;
 use crate::runtime::device::{
     BackendAllocator, Comp, Compiled, DeviceFactory, LruAllocator, MemoryInfo, Prog, TinyElf,
     register_device_family, register_device_with_limit,
 };
-use crate::runtime::coopmat;
 use crate::runtime::vk_sys::{self, DeviceInfo, GpuBuffer};
 use crate::schedule::host_gemm::HostGemm;
 
@@ -118,7 +118,8 @@ fn sync_on() -> bool {
 /// `VK_DUMP_SPV` (cached).
 fn dump_dir() -> Option<String> {
     static ON: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    ON.get_or_init(|| crate::helpers::env::get("VK_DUMP_SPV")).clone()
+    ON.get_or_init(|| crate::helpers::env::get("VK_DUMP_SPV"))
+        .clone()
 }
 
 /// The usable physical devices (cached per thread: enumeration is not free).
@@ -250,7 +251,14 @@ impl BackendAllocator for VkAllocator {
                 unsafe {
                     std::ptr::copy_nonoverlapping(src.as_ptr(), stage.ptr.unwrap(), src.len())
                 };
-                dev.copy_buffer(stage, 0, &d.alloc.buf, d.offset as u64, src.len() as u64, true);
+                dev.copy_buffer(
+                    stage,
+                    0,
+                    &d.alloc.buf,
+                    d.offset as u64,
+                    src.len() as u64,
+                    true,
+                );
             }
         }
     }
@@ -274,20 +282,9 @@ impl BackendAllocator for VkAllocator {
                 let mut st = dev.staging(dest.len());
                 {
                     let stage = st.as_mut().expect("staging");
-                    dev.copy_buffer(
-                        &s.alloc.buf,
-                        s.offset as u64,
-                        stage,
-                        0,
-                        s.size as u64,
-                        true,
-                    );
+                    dev.copy_buffer(&s.alloc.buf, s.offset as u64, stage, 0, s.size as u64, true);
                     unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            stage.ptr.unwrap(),
-                            dest.as_mut_ptr(),
-                            s.size,
-                        )
+                        std::ptr::copy_nonoverlapping(stage.ptr.unwrap(), dest.as_mut_ptr(), s.size)
                     };
                 }
                 if time_on() {
@@ -309,11 +306,7 @@ impl BackendAllocator for VkAllocator {
             (Some(dp), Some(sp)) => {
                 dev.wait_idle();
                 unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        sp.add(s.offset),
-                        dp.add(d.offset),
-                        s.size,
-                    )
+                    std::ptr::copy_nonoverlapping(sp.add(s.offset), dp.add(d.offset), s.size)
                 };
             }
             // Device-to-device: the queue orders it after any producer, so no
@@ -578,13 +571,7 @@ struct Bind<'a> {
 }
 
 /// Record `n` element conversions from `src` to `dst`.
-fn convert(
-    inner: &VkInner,
-    c: Conversion,
-    n: usize,
-    src: Bind<'_>,
-    dst: Bind<'_>,
-) {
+fn convert(inner: &VkInner, c: Conversion, n: usize, src: Bind<'_>, dst: Bind<'_>) {
     let words = c.words(n).expect("coopmat: conversion module");
     let key = (c.id(), n, 0, 0, 0);
     let (pipe, sets) = {
@@ -828,8 +815,7 @@ fn coop_gemm(inner: &VkInner, bufs: &[crate::runtime::buffer::OpaqueView], g: &H
     // result converted) in *one* dispatch instead of one per slice.
     // A split batch (`batch_inner > 1`) is by definition not contiguous across
     // slices, even when the outer stride happens to look like `m * sa1`.
-    let a_packed =
-        nb == 1 || (g.batch_inner == 1 && g.a_b == m as i64 * plan.sa1 as i64);
+    let a_packed = nb == 1 || (g.batch_inner == 1 && g.a_b == m as i64 * plan.sa1 as i64);
     let c_packed = nb == 1 || g.c_b == m as i64 * plan.sc as i64;
     let need_a = plan.stage_a != coopmat::Stage::Direct;
     let need_b = plan.stage_b != coopmat::Stage::Direct;
@@ -861,9 +847,21 @@ fn coop_gemm(inner: &VkInner, bufs: &[crate::runtime::buffer::OpaqueView], g: &H
         None
     };
     let pc = scratch_c.as_ref().map(bind_whole);
-    let elem_a: u64 = if g.a_dtype == crate::dtype::FLOAT32 { 4 } else { 2 };
-    let elem_b: u64 = if g.b_dtype == crate::dtype::FLOAT32 { 4 } else { 2 };
-    let elem_c: u64 = if g.c_dtype == crate::dtype::FLOAT32 { 4 } else { 2 };
+    let elem_a: u64 = if g.a_dtype == crate::dtype::FLOAT32 {
+        4
+    } else {
+        2
+    };
+    let elem_b: u64 = if g.b_dtype == crate::dtype::FLOAT32 {
+        4
+    } else {
+        2
+    };
+    let elem_c: u64 = if g.c_dtype == crate::dtype::FLOAT32 {
+        4
+    } else {
+        2
+    };
 
     let dense = coopmat::Plan {
         sa1: k,
@@ -902,11 +900,29 @@ fn coop_gemm(inner: &VkInner, bufs: &[crate::runtime::buffer::OpaqueView], g: &H
 
     // Stage B once: it is either shared across the batch or packed.
     if need_b && g.b_b == 0 {
-        stage(inner, plan.stage_b, k, n, plan.sb1, plan.sb2, b, pb.unwrap());
+        stage(
+            inner,
+            plan.stage_b,
+            k,
+            n,
+            plan.sb1,
+            plan.sb2,
+            b,
+            pb.unwrap(),
+        );
     }
     // Stage A once when the batch is contiguous, otherwise per slice below.
     if need_a && a_packed {
-        stage(inner, plan.stage_a, nb * m, k, plan.sa1, plan.sa2, a, pa.unwrap());
+        stage(
+            inner,
+            plan.stage_a,
+            nb * m,
+            k,
+            plan.sa1,
+            plan.sa2,
+            a,
+            pa.unwrap(),
+        );
     }
 
     for bi in 0..nb as i64 {
@@ -929,7 +945,16 @@ fn coop_gemm(inner: &VkInner, bufs: &[crate::runtime::buffer::OpaqueView], g: &H
                 size: a.size.saturating_sub(off_a),
                 ..a
             };
-            stage(inner, plan.stage_a, m, k, plan.sa1, plan.sa2, src, pa.unwrap());
+            stage(
+                inner,
+                plan.stage_a,
+                m,
+                k,
+                plan.sa1,
+                plan.sa2,
+                src,
+                pa.unwrap(),
+            );
         }
         if need_b && g.b_b != 0 {
             let src = Bind {
@@ -937,7 +962,16 @@ fn coop_gemm(inner: &VkInner, bufs: &[crate::runtime::buffer::OpaqueView], g: &H
                 size: b.size.saturating_sub(off_b),
                 ..b
             };
-            stage(inner, plan.stage_b, k, n, plan.sb1, plan.sb2, src, pb.unwrap());
+            stage(
+                inner,
+                plan.stage_b,
+                k,
+                n,
+                plan.sb1,
+                plan.sb2,
+                src,
+                pb.unwrap(),
+            );
         }
         let a_final = match pa {
             Some(pa) => Bind {
@@ -1003,7 +1037,11 @@ fn coop_gemm(inner: &VkInner, bufs: &[crate::runtime::buffer::OpaqueView], g: &H
                     epilogue_res(inner, n, c_slice, slice_in, bias, res, slice_out);
                 }
                 kind => {
-                    let elem = if g.bias_dtype == crate::dtype::FLOAT32 { 4 } else { 2 };
+                    let elem = if g.bias_dtype == crate::dtype::FLOAT32 {
+                        4
+                    } else {
+                        2
+                    };
                     let bias = view_elem(g.bias_slot, g.bias_off, elem);
                     epilogue(inner, kind, n, c_slice, slice_in, bias, slice_out);
                 }
@@ -1030,7 +1068,11 @@ fn coop_gemm(inner: &VkInner, bufs: &[crate::runtime::buffer::OpaqueView], g: &H
                 epilogue_res(inner, n, count, pc, bias, res, dst);
             }
             kind => {
-                let elem = if g.bias_dtype == crate::dtype::FLOAT32 { 4 } else { 2 };
+                let elem = if g.bias_dtype == crate::dtype::FLOAT32 {
+                    4
+                } else {
+                    2
+                };
                 let bias = view_elem(g.bias_slot, g.bias_off, elem);
                 epilogue(inner, kind, n, count, pc, bias, dst);
             }
@@ -1052,9 +1094,7 @@ pub fn device_usable(index: usize) -> bool {
 fn max_buffers(index: usize) -> usize {
     vk_devices()
         .get(index)
-        .map(|d| {
-            (d.props.limits.max_per_stage_descriptor_storage_buffers as usize).max(1)
-        })
+        .map(|d| (d.props.limits.max_per_stage_descriptor_storage_buffers as usize).max(1))
         .unwrap_or(usize::MAX)
 }
 
@@ -1096,9 +1136,8 @@ fn factory(name: String) -> DeviceFactory {
             inner: inner.clone(),
         }));
         let ctor_inner = inner.clone();
-        let ctor: crate::runtime::device::RuntimeCtor = Rc::new(move |elf| {
-            Rc::new(RefCell::new(VkProgram::new(ctor_inner.clone(), elf)))
-        });
+        let ctor: crate::runtime::device::RuntimeCtor =
+            Rc::new(move |elf| Rc::new(RefCell::new(VkProgram::new(ctor_inner.clone(), elf))));
         let compiled = Compiled::new(&name, renderer, allocator, compiler, ctor);
         if coop_gemm_available() {
             // The library-GEMM seam (`schedule::host_gemm`): a kernel that is
@@ -1140,12 +1179,7 @@ pub fn supported_dtype(dt: DTypeId) -> bool {
 /// times with a fence wait per dispatch, and returns the median milliseconds.
 /// This exists so the Vulkan IR can be A/B-tested against another compiler's
 /// output for the same kernel; it is a development tool, not a stable API.
-pub fn run_raw_module(
-    spv: &[u32],
-    sizes: &[usize],
-    groups: [u32; 3],
-    iters: usize,
-) -> Option<f64> {
+pub fn run_raw_module(spv: &[u32], sizes: &[usize], groups: [u32; 3], iters: usize) -> Option<f64> {
     let (ms, _) = run_raw_module_io(spv, sizes, &[], groups, iters)?;
     Some(ms)
 }

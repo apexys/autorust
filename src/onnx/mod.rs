@@ -22,8 +22,8 @@
 //! so they are valid until the next [`OnnxModel::run`].
 //! [`OnnxModel::set_plan_cache`] disables the plan for debugging.
 
-pub mod pb;
 pub mod export;
+pub mod pb;
 pub mod write;
 
 mod ops;

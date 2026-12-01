@@ -1449,12 +1449,7 @@ fn limit_bufs(ctx: &mut UOpCtx, root: UopId, max_bufs: usize) -> Option<UopId> {
         // `PARAM` after this pass).
         if matches!(
             op,
-            Ops::Stage
-                | Ops::After
-                | Ops::Param
-                | Ops::Buffer
-                | Ops::Mselect
-                | Ops::Mstack
+            Ops::Stage | Ops::After | Ops::Param | Ops::Buffer | Ops::Mselect | Ops::Mstack
         ) {
             cache.insert(u.clone(), vec![u.clone()]);
             continue;
@@ -1480,7 +1475,8 @@ fn limit_bufs(ctx: &mut UOpCtx, root: UopId, max_bufs: usize) -> Option<UopId> {
         cache.insert(u.clone(), set);
     }
     let bufs = cache.get(&root).cloned().unwrap_or_default();
-    if bufs.len() <= max_bufs - 1 {
+    // `len(bufs) > MAX_BUFS - 1`: the `- 1` is the kernel's output buffer.
+    if bufs.len() < max_bufs {
         return None;
     }
     // Fresh axis ids continue after the largest one in this graph (upstream
@@ -1511,10 +1507,7 @@ fn limit_bufs(ctx: &mut UOpCtx, root: UopId, max_bufs: usize) -> Option<UopId> {
                 let (_, rdt, rsrcs, _, rtag) = ctx.snapshot(r);
                 let rarg = Arg::Seq {
                     tuple: true,
-                    items: vec![
-                        Arg::Int(next_axis),
-                        Arg::Enum(AxisType::Weak.to_enum_val()),
-                    ],
+                    items: vec![Arg::Int(next_axis), Arg::Enum(AxisType::Weak.to_enum_val())],
                 };
                 next_axis += 1;
                 end_ranges.push(ctx.uop_tag(Ops::Range, Some(rdt), rsrcs, rarg, rtag));
@@ -1522,15 +1515,14 @@ fn limit_bufs(ctx: &mut UOpCtx, root: UopId, max_bufs: usize) -> Option<UopId> {
                 end_ranges.push(r.clone());
             }
         }
-        let map: HashMap<UopId, UopId> =
-            orig.iter().cloned().zip(end_ranges.iter().cloned()).collect();
+        let map: HashMap<UopId, UopId> = orig
+            .iter()
+            .cloned()
+            .zip(end_ranges.iter().cloned())
+            .collect();
         let sub = substitute(ctx, s.clone(), map, false, false);
         let dev = super::indexing::device_of(ctx, sub.clone());
-        let opts = crate::uop::arg::bufferize_opts(
-            dev_to_arg(dev),
-            Some(AddrSpace::Global),
-            true,
-        );
+        let opts = crate::uop::arg::bufferize_opts(dev_to_arg(dev), Some(AddrSpace::Global), true);
         let stage = ctx.uop(
             Ops::Stage,
             Some(ctx.dt_of(&sub)),

@@ -4,7 +4,7 @@ use autorust::classic::linalg;
 use autorust::classic::metrics;
 use autorust::classic::{
     DecisionTree, KMeans, KNNClassifier, LinearRegression, LinearSVC, LinearSVR,
-    LogisticRegression, Persist, RandomForest, StandardScaler, PCA,
+    LogisticRegression, PCA, Persist, RandomForest, StandardScaler,
 };
 use autorust::dtype;
 use autorust::engine::session::Session;

@@ -231,7 +231,7 @@ fn int8_sage_dispatch_and_timing() {
     let int8_ms = t0.elapsed().as_secs_f64() * 1e3 / 10.0;
     let t1 = Instant::now();
     for _ in 0..10 {
-        autorust::runtime::cuda_flash_tc::run(&dev, &ov(&q), &ov(&k), &ov(&v), &ov(&o), b, h, n);
+        autorust::runtime::cuda_flash_tc::run(&dev, &ov(&q), &ov(&k), &ov(&v), &ov(&o), b, h, n, d);
     }
     let tf32_ms = t1.elapsed().as_secs_f64() * 1e3 / 10.0;
     eprintln!(

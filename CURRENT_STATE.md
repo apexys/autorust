@@ -7419,3 +7419,22 @@ Gates: two unit tests (`limit_bufs_splits_an_over_budget_kernel`,
 harness with `AUTORUST_MAX_KERNEL_BUFFERS=4` (which forces the split on every
 backend, including INTERP/CPU/CL/VK). Metal itself is macOS-only and was not
 run here.
+
+
+### 9.135 Downstream CUDA work folded back in (2026-12-01)
+
+A downstream consumer (`tralala`) vendors autorust and had accumulated a local
+fork: a reusable 64 MiB pinned host staging buffer for CUDA `_copyin` with an
+asynchronous DMA for uploads over 64 KiB, `D=128` variants of the TF32
+tensor-core and scalar flash-attention kernels (parameterised `src`/`bk`/
+`threads`, `D=64` keeps `BK=32` + `cp.async`, `D=128` uses `BK=16` synchronous
+because the doubled tile only fits one block per SM), and bulk `f32`
+pack/unpack with one `memcpy`. That work is now upstream, so the vendored copy
+can go away.
+
+Porting notes: `cuda_flash::run`/`cuda_flash_tc::run` gained the head width `d`
+(they used to assume `HEAD_DIM = 64`; the test helpers silently compared two
+`D=64` runs on `D=128` data until that was fixed). `tests/flash_cuda_tc.rs`
+now iterates `d in {64, 128}` against both the scalar kernel and the host
+reference. `AUTORUST_BULK_F32=0` restores the element-wise encode/decode path;
+it is on by default on little-endian hosts.

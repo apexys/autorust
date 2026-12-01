@@ -1617,30 +1617,28 @@ fn extract_impl(ctx: &mut UOpCtx, store: UopId) -> Option<HostGemm> {
     let split_pair = batch.len() == 2
         && batch[0].1 > 1
         && (kind == GemmDevice::Cuda
-            || (kind == GemmDevice::Vk
-                && batch[1].4 == batch[0].4.saturating_mul(batch[0].1)));
-    let (batch_count, a_b, b_b, c_b, batch_inner, a_bi, b_bi) =
-        if split_pair {
-            let (_, e0, a0, b0, c0) = batch[0];
-            let (_, e1, a1, b1, _c1) = batch[1];
-            // Two independent batch axes: the host splits the counter into
-            // `i = p % e0` and `o = p / e0`, using the inner stride (c0/a0/b0)
-            // and the outer one (c1/a1/b1). C's outer stride need not be
-            // `e0*c0`: the conv's `[b][cout][oy][ox]` puts m between the axes.
-            (e0.saturating_mul(e1), a1, b1, c0, e0, a0, b0)
-        } else {
-            let (n, ab, bb, cb) = match fold_batches(&mut batch) {
-                Some(v) => v,
-                // The coverage cliff: `(batch, head)` is not a single contiguous
-                // strided slice, and only the Vulkan executor implements the split
-                // counter, so cuBLAS/CLBlast/CPU keep the generated kernel here.
-                None => {
-                    note_detail(&format!("batch_axes={}", batch.len()));
-                    return reject("batch-layout");
-                }
-            };
-            (n, ab, bb, cb, 1, ab, bb)
+            || (kind == GemmDevice::Vk && batch[1].4 == batch[0].4.saturating_mul(batch[0].1)));
+    let (batch_count, a_b, b_b, c_b, batch_inner, a_bi, b_bi) = if split_pair {
+        let (_, e0, a0, b0, c0) = batch[0];
+        let (_, e1, a1, b1, _c1) = batch[1];
+        // Two independent batch axes: the host splits the counter into
+        // `i = p % e0` and `o = p / e0`, using the inner stride (c0/a0/b0)
+        // and the outer one (c1/a1/b1). C's outer stride need not be
+        // `e0*c0`: the conv's `[b][cout][oy][ox]` puts m between the axes.
+        (e0.saturating_mul(e1), a1, b1, c0, e0, a0, b0)
+    } else {
+        let (n, ab, bb, cb) = match fold_batches(&mut batch) {
+            Some(v) => v,
+            // The coverage cliff: `(batch, head)` is not a single contiguous
+            // strided slice, and only the Vulkan executor implements the split
+            // counter, so cuBLAS/CLBlast/CPU keep the generated kernel here.
+            None => {
+                note_detail(&format!("batch_axes={}", batch.len()));
+                return reject("batch-layout");
+            }
         };
+        (n, ab, bb, cb, 1, ab, bb)
+    };
     // The outer C stride of the split batch; 0 means `batch_inner * c_b`.
     let c_bo = if kind == GemmDevice::Cuda && batch_inner > 1 {
         // The outer batch axis of the sorted pair (inner first).

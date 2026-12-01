@@ -515,10 +515,7 @@ impl RenderedEntry {
 }
 
 /// `to_elf` signature: non-ALU PARAMs, in linear order.
-fn signature_from_linear(
-    ctx: &UOpCtx,
-    lst: &[UopId],
-) -> Vec<(i64, crate::dtype::DTypeId)> {
+fn signature_from_linear(ctx: &UOpCtx, lst: &[UopId]) -> Vec<(i64, crate::dtype::DTypeId)> {
     let mut signature: Vec<(i64, crate::dtype::DTypeId)> = Vec::new();
     for u in lst {
         if ctx.op_of(u) == Ops::Param
@@ -1077,7 +1074,10 @@ fn exec_kernel(
     // `KPROF host_gemm` itself under KPROF (cuBLAS is asynchronous, so only that
     // row carries GPU time); without KPROF, `kx.host` is submission time.
     let kprof = crate::engine::prof::kprof()
-        && matches!(dev_name.as_str(), "RUST" | "CC" | "RAYON" | "INTERP" | "CPU");
+        && matches!(
+            dev_name.as_str(),
+            "RUST" | "CC" | "RAYON" | "INTERP" | "CPU"
+        );
     if let Some(host) = &cp.host {
         let exec = dev.host_exec.borrow();
         let f = exec.as_ref().unwrap_or_else(|| {
@@ -1256,17 +1256,16 @@ fn materialize_target(ctx: &mut UOpCtx, tensor_uop: UopId) -> UopId {
 /// elements: there is no grid to launch, the buffer is zero bytes, and the
 /// regular callify/buffer-map path has no buffer leaf for it.
 fn is_empty_uop(ctx: &mut UOpCtx, u: &UopId) -> bool {
-    ctx.shape(u)
-        .ok()
-        .flatten()
-        .is_some_and(|shape| {
-            shape.iter().all(|d| matches!(d, crate::uop::sint::SVal::I(_)))
-                && shape
-                    .iter()
-                    .map(|d| d.clone().as_i128_or_panic())
-                    .product::<i128>()
-                    == 0
-        })
+    ctx.shape(u).ok().flatten().is_some_and(|shape| {
+        shape
+            .iter()
+            .all(|d| matches!(d, crate::uop::sint::SVal::I(_)))
+            && shape
+                .iter()
+                .map(|d| d.clone().as_i128_or_panic())
+                .product::<i128>()
+                == 0
+    })
 }
 
 /// The empty tensor's storage and its realized leaf (no schedule).

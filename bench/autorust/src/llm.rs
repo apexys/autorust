@@ -15,10 +15,10 @@
 
 use std::time::Instant;
 
+use autorust::dtype;
 use autorust::engine::jit::Jit;
 use autorust::engine::session::Session;
 use autorust::tensor::ix::Ix;
-use autorust::dtype;
 use autorust::tensor::nn::{self, Embedding, Linear, Module, RMSNorm};
 use autorust::tensor::{Ctx, Tensor};
 
@@ -142,16 +142,8 @@ impl Attn {
         );
         let (h, kv, hd) = (self.n_heads, self.n_kv, self.hd);
         let q = self.q.forward(x).reshape([b, t, h, hd]).transpose(1, 2);
-        let k = self
-            .k
-            .forward(x)
-            .reshape([b, t, kv, hd])
-            .transpose(1, 2);
-        let v = self
-            .v
-            .forward(x)
-            .reshape([b, t, kv, hd])
-            .transpose(1, 2);
+        let k = self.k.forward(x).reshape([b, t, kv, hd]).transpose(1, 2);
+        let v = self.v.forward(x).reshape([b, t, kv, hd]).transpose(1, 2);
         let half = hd / 2;
         let cos = self
             .cos
@@ -345,8 +337,15 @@ pub fn bench_prefill(
     iters: usize,
 ) -> (Llm, Tensor, Vec<(Tensor, Tensor)>, f64) {
     let model = Llm::new(ctx, cfg);
-    let tokens =
-        Tensor::randint(ctx, &[1, cfg.seq], 0, cfg.vocab as i32, Some(dtype::INT32), None).to_param();
+    let tokens = Tensor::randint(
+        ctx,
+        &[1, cfg.seq],
+        0,
+        cfg.vocab as i32,
+        Some(dtype::INT32),
+        None,
+    )
+    .to_param();
     let mut jit = Jit::new();
     let mut caches: Vec<(Tensor, Tensor)> = Vec::new();
     let step = |jit: &mut Jit, sess: &mut Session, caches: &mut Vec<(Tensor, Tensor)>| {

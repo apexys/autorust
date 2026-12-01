@@ -680,7 +680,10 @@ impl<'a> Emitter<'a> {
     /// `f32 -> bf16` bit pattern (round to nearest even, matching
     /// `extra::cast_float_to_bf16`), in a 32-bit register.
     fn f32_to_bf16(&mut self, id: u32, lanes: u32) -> u32 {
-        let u32c = Cat::Int { bits: 32, signed: false };
+        let u32c = Cat::Int {
+            bits: 32,
+            signed: false,
+        };
         let ty = self.val_ty(u32c, lanes);
         let bits = {
             let bty = ty;
@@ -720,7 +723,10 @@ impl<'a> Emitter<'a> {
 
     /// `bf16 -> f32`: shift the pattern into the high half.
     fn bf16_to_f32(&mut self, id: u32, lanes: u32) -> u32 {
-        let u32c = Cat::Int { bits: 32, signed: false };
+        let u32c = Cat::Int {
+            bits: 32,
+            signed: false,
+        };
         let ty = self.val_ty(u32c, lanes);
         let c16 = self.const_splat(u32c, lanes, 16);
         let sh = self.d(op::SHIFT_LEFT_LOGICAL, ty, &[id, c16]);
@@ -888,9 +894,7 @@ impl<'a> Emitter<'a> {
         let bits: u64 = match (&nodes, cat) {
             (crate::dtype::ConstVal::Bool(b), Cat::Bool) => *b as u64,
             (crate::dtype::ConstVal::Bool(b), _) => *b as u64,
-            (crate::dtype::ConstVal::Int(i), Cat::Float { bits: 16 }) => {
-                f16_bits(*i as f32) as u64
-            }
+            (crate::dtype::ConstVal::Int(i), Cat::Float { bits: 16 }) => f16_bits(*i as f32) as u64,
             (crate::dtype::ConstVal::Int(i), Cat::Float { bits: 32 }) => {
                 (*i as f32).to_bits() as u64
             }
@@ -907,9 +911,7 @@ impl<'a> Emitter<'a> {
             }
             (crate::dtype::ConstVal::Float(f), Cat::Float { bits: 64 }) => f.to_bits(),
             (crate::dtype::ConstVal::Float(f), Cat::Bool) => (*f != 0.0) as u64,
-            (crate::dtype::ConstVal::Big(b), _) => {
-                b.as_i64().unwrap_or(0) as u64
-            }
+            (crate::dtype::ConstVal::Big(b), _) => b.as_i64().unwrap_or(0) as u64,
             (other, cat) => panic!("TGERR: SPIR-V const {other:?} for {cat:?}"),
         };
         let bits = mask_bits(bits, cat);
@@ -1002,23 +1004,28 @@ impl<'a> Emitter<'a> {
                 // to the target width (`c_ubyte(300.0) == 44`), so convert to
                 // the widest int first and narrow from there.
                 let wide = if self.caps.int64 { 64 } else { 32 };
-                let wty = self.cat_ty(Cat::Int { bits: wide, signed: true });
+                let wty = self.cat_ty(Cat::Int {
+                    bits: wide,
+                    signed: true,
+                });
                 let w = self.d(op::CONVERT_F_TO_S, wty, &[id]);
                 // Unsigned destinations clamp negatives to 0 first (the interp's
                 // C-cast model), then wrap to the target width.
                 let w = if signed {
                     w
                 } else {
-                    let zero = self.const_bits(Cat::Int { bits: wide, signed: true }, 0);
+                    let zero = self.const_bits(
+                        Cat::Int {
+                            bits: wide,
+                            signed: true,
+                        },
+                        0,
+                    );
                     let bty = self.bool_ty();
                     let neg = self.d(op::S_LESS_THAN, bty, &[w, zero]);
                     self.d(op::SELECT, wty, &[neg, zero, w])
                 };
-                let o = if signed {
-                    op::S_CONVERT
-                } else {
-                    op::U_CONVERT
-                };
+                let o = if signed { op::S_CONVERT } else { op::U_CONVERT };
                 self.d(o, ty, &[w])
             }
             (Cat::Int { signed, .. }, Cat::Float { .. }) => {
@@ -1095,7 +1102,13 @@ impl<'a> Emitter<'a> {
         let w = self.off_width(a);
         let id = self.off_widen(a, w);
         let ty = self.ty(TyKey::Int(w, true));
-        let kc = self.const_bits(Cat::Int { bits: w, signed: true }, k as u64);
+        let kc = self.const_bits(
+            Cat::Int {
+                bits: w,
+                signed: true,
+            },
+            k as u64,
+        );
         Off::Id(self.d(op::I_MUL, ty, &[id, kc]), w)
     }
 
@@ -1110,7 +1123,13 @@ impl<'a> Emitter<'a> {
     fn off_widen(&mut self, o: Off, w: u32) -> u32 {
         let (id, have) = match o {
             Off::C(v) => {
-                return self.const_bits(Cat::Int { bits: w, signed: true }, v as u64);
+                return self.const_bits(
+                    Cat::Int {
+                        bits: w,
+                        signed: true,
+                    },
+                    v as u64,
+                );
             }
             Off::Id(id, have) => (id, have),
         };
@@ -1133,14 +1152,26 @@ impl<'a> Emitter<'a> {
     fn elem_index(&mut self, off: Off, stride: u32) -> u32 {
         let w = self.off_width(off);
         if let Some(v) = self.off_known(off) {
-            return self.const_bits(Cat::Int { bits: w, signed: false }, (v / stride as i64) as u64);
+            return self.const_bits(
+                Cat::Int {
+                    bits: w,
+                    signed: false,
+                },
+                (v / stride as i64) as u64,
+            );
         }
         let bits = stride.trailing_zeros();
         let o = self.off_widen(off, w);
         if bits == 0 {
             return o;
         }
-        let shift = self.const_bits(Cat::Int { bits: w, signed: false }, bits as u64);
+        let shift = self.const_bits(
+            Cat::Int {
+                bits: w,
+                signed: false,
+            },
+            bits as u64,
+        );
         let ty = self.ty(TyKey::Int(w, false));
         self.d(op::SHIFT_RIGHT_LOGICAL, ty, &[o, shift])
     }
@@ -1195,7 +1226,11 @@ impl<'a> Emitter<'a> {
             op::DECORATE,
             &[var, deco::DESCRIPTOR_SET, 0],
         );
-        Self::push(&mut self.annotations, op::DECORATE, &[var, deco::BINDING, idx]);
+        Self::push(
+            &mut self.annotations,
+            op::DECORATE,
+            &[var, deco::BINDING, idx],
+        );
         self.bindings.push(slot);
         self.binding_map.insert((slot, cat, lanes), (var, stride));
         (var, stride)
@@ -1426,7 +1461,11 @@ impl<'a> Emitter<'a> {
         let ptr = self.ty(TyKey::Ptr(storage::INPUT, uvec3));
         let var = self.id();
         Self::push(&mut self.types, op::VARIABLE, &[ptr, var, storage::INPUT]);
-        Self::push(&mut self.annotations, op::DECORATE, &[var, deco::BUILT_IN, which]);
+        Self::push(
+            &mut self.annotations,
+            op::DECORATE,
+            &[var, deco::BUILT_IN, which],
+        );
         self.builtin_var.insert(which, var);
         var
     }
@@ -1508,20 +1547,14 @@ impl<'a> Emitter<'a> {
                 .iter()
                 .filter(|x| self.info.get(x).map(|i| i.op == Ops::Load).unwrap_or(false))
                 .count();
-            eprintln!(
-                "[vk] loop {ext}: body {} uops, {reads} loads",
-                body.len()
-            );
+            eprintln!("[vk] loop {ext}: body {} uops, {reads} loads", body.len());
         }
         if body.len() > 48 {
             return None;
         }
-        let reads = body.iter().any(|x| {
-            self.info
-                .get(x)
-                .map(|i| i.op == Ops::Load)
-                .unwrap_or(false)
-        });
+        let reads = body
+            .iter()
+            .any(|x| self.info.get(x).map(|i| i.op == Ops::Load).unwrap_or(false));
         reads.then_some(end)
     }
 
@@ -1560,14 +1593,7 @@ impl<'a> Emitter<'a> {
                 let kc = self.const_bits(cat, k as u64);
                 self.d(op::I_ADD, vty, &[phi, kc])
             };
-            self.vals.insert(
-                range.clone(),
-                V::Val(
-                    iv,
-                    cat,
-                    1,
-                ),
-            );
+            self.vals.insert(range.clone(), V::Val(iv, cat, 1));
             for u in body {
                 self.step(u);
             }
@@ -1683,8 +1709,16 @@ impl<'a> Emitter<'a> {
         let mut if_depth = 0i64;
         let mut ranges: Vec<(UopId, usize)> = Vec::new();
         for (i, u) in lst.iter().enumerate() {
-            let Some(info) = self.info.get(u).map(|i| (i.op, i.srcs.clone())) else { continue };
-            let info = Info { op: info.0, dt: dtype::VOID, srcs: info.1, numel: 1, addrspace: None };
+            let Some(info) = self.info.get(u).map(|i| (i.op, i.srcs.clone())) else {
+                continue;
+            };
+            let info = Info {
+                op: info.0,
+                dt: dtype::VOID,
+                srcs: info.1,
+                numel: 1,
+                addrspace: None,
+            };
             match info.op {
                 Ops::If => if_depth += 1,
                 Ops::Endif => if_depth -= 1,
@@ -1757,7 +1791,10 @@ impl<'a> Emitter<'a> {
     /// The promoted element `(variable, element)` of a local pointer, if the
     /// pointer is a constant-index access into a promotable register array.
     fn promoted_elem(&self, p: &PtrVal) -> Option<(u32, i64)> {
-        let Root::Local { var, stride, sc, .. } = p.root else {
+        let Root::Local {
+            var, stride, sc, ..
+        } = p.root
+        else {
             return None;
         };
         if sc != storage::FUNCTION {
@@ -1770,12 +1807,7 @@ impl<'a> Emitter<'a> {
     /// Emit the loop-carried `OpPhi`s for register elements written in `range`'s
     /// body. Must run right after the loop's other `OpPhi`s (SPIR-V requires all
     /// phis at the top of the header block).
-    fn open_loop_regs(
-        &mut self,
-        range: &UopId,
-        pred: u32,
-        cont: u32,
-    ) -> Vec<LoopReg> {
+    fn open_loop_regs(&mut self, range: &UopId, pred: u32, cont: u32) -> Vec<LoopReg> {
         let mut out = Vec::new();
         let writes = self.loop_writes.get(range).cloned().unwrap_or_default();
         let mut seen: Vec<(u32, i64)> = Vec::new();
@@ -1905,49 +1937,47 @@ impl<'a> Emitter<'a> {
                 self.vals
                     .insert(u.clone(), V::Val(id, reg_cat(cat), ids.len() as u32));
             }
-            Ops::Index | Ops::Shrink => {
-                match self.vals.get(&srcs[0]).copied() {
-                    Some(V::Ptr(base)) => {
-                        let base_cat = cat_of(self.info[&srcs[0]].dt, &self.caps);
-                        let (idx, icat, _) = self.value(&srcs[1]);
-                        let scaled = Off::Id(idx, icat.bits().max(32));
-                        let scaled = self.off_scale(scaled, base_cat.size() as i64);
-                        let off = self.off_add(base.off, scaled);
-                        self.vals.insert(
-                            u.clone(),
-                            V::Ptr(PtrVal {
-                                root: base.root,
-                                off,
-                            }),
-                        );
-                    }
-                    Some(V::Val(vid, cat, lanes)) => {
-                        let idx = self.val_id(&srcs[1]);
-                        let lane = self
-                            .known_of(idx)
+            Ops::Index | Ops::Shrink => match self.vals.get(&srcs[0]).copied() {
+                Some(V::Ptr(base)) => {
+                    let base_cat = cat_of(self.info[&srcs[0]].dt, &self.caps);
+                    let (idx, icat, _) = self.value(&srcs[1]);
+                    let scaled = Off::Id(idx, icat.bits().max(32));
+                    let scaled = self.off_scale(scaled, base_cat.size() as i64);
+                    let off = self.off_add(base.off, scaled);
+                    self.vals.insert(
+                        u.clone(),
+                        V::Ptr(PtrVal {
+                            root: base.root,
+                            off,
+                        }),
+                    );
+                }
+                Some(V::Val(vid, cat, lanes)) => {
+                    let idx = self.val_id(&srcs[1]);
+                    let lane =
+                        self.known_of(idx)
                             .or_else(|| match self.ctx.ssimplify(srcs[1].clone()) {
                                 Ok(crate::uop::sint::SVal::I(l)) => Some(l as i64),
                                 _ => None,
                             });
-                        let id = match lane {
-                            Some(l) => {
-                                let ty = self.cat_ty(cat);
-                                self.d(op::COMPOSITE_EXTRACT, ty, &[vid, l as u32])
-                            }
-                            None => {
-                                let ty = self.cat_ty(cat);
-                                self.d(op::VECTOR_EXTRACT_DYNAMIC, ty, &[vid, idx])
-                            }
-                        };
-                        let _ = lanes;
-                        self.vals.insert(u.clone(), V::Val(id, cat, 1));
-                    }
-                    None => panic!(
-                        "TGERR: SPIR-V renderer: INDEX base {} not rendered",
-                        srcs[0].id()
-                    ),
+                    let id = match lane {
+                        Some(l) => {
+                            let ty = self.cat_ty(cat);
+                            self.d(op::COMPOSITE_EXTRACT, ty, &[vid, l as u32])
+                        }
+                        None => {
+                            let ty = self.cat_ty(cat);
+                            self.d(op::VECTOR_EXTRACT_DYNAMIC, ty, &[vid, idx])
+                        }
+                    };
+                    let _ = lanes;
+                    self.vals.insert(u.clone(), V::Val(id, cat, 1));
                 }
-            }
+                None => panic!(
+                    "TGERR: SPIR-V renderer: INDEX base {} not rendered",
+                    srcs[0].id()
+                ),
+            },
             Ops::Cast => {
                 if let Some(V::Ptr(p)) = self.vals.get(&srcs[0]).copied() {
                     self.vals.insert(u.clone(), V::Ptr(p));
@@ -1962,12 +1992,7 @@ impl<'a> Emitter<'a> {
                     // (`extra::pm_manual_bf16_cast`), but a folded constant can
                     // reach the renderer directly.
                     let out = if dt == dtype::BFLOAT16 && fcat.is_float() {
-                        let f32_id = self.cast_num(
-                            id,
-                            fcat,
-                            Cat::Float { bits: 32 },
-                            tlanes,
-                        );
+                        let f32_id = self.cast_num(id, fcat, Cat::Float { bits: 32 }, tlanes);
                         self.f32_to_bf16(f32_id, tlanes)
                     } else if from_dt == dtype::BFLOAT16 && tcat.is_float() {
                         let w = self.bf16_to_f32(id, tlanes);
@@ -1986,7 +2011,8 @@ impl<'a> Emitter<'a> {
                     let (tcat, tlanes) = self.cat_lanes(u);
                     let id = self.widen(id, fcat, flanes, tlanes);
                     let out = self.bitcast_val(id, fcat, tcat, tlanes);
-                    self.vals.insert(u.clone(), V::Val(out, reg_cat(tcat), tlanes));
+                    self.vals
+                        .insert(u.clone(), V::Val(out, reg_cat(tcat), tlanes));
                 }
             }
             Ops::Load => {
@@ -2153,9 +2179,7 @@ impl<'a> Emitter<'a> {
                         self.end_block(op::BRANCH_CONDITIONAL, &[cont, f.header, f.merge]);
                     }
                     None => match cond {
-                        Some(c) => {
-                            self.end_block(op::BRANCH_CONDITIONAL, &[c, f.header, f.merge])
-                        }
+                        Some(c) => self.end_block(op::BRANCH_CONDITIONAL, &[c, f.header, f.merge]),
                         None => self.end_block(op::BRANCH, &[f.header]),
                     },
                 }
@@ -2281,7 +2305,11 @@ impl<'a> Emitter<'a> {
             Ops::Floordiv => self.f_bin(op, rcat, ty, &ops, op::F_DIV, op::S_DIV),
             Ops::Mulacc => {
                 if rcat.is_float() {
-                    self.d(op::EXT_INST, ty, &[self.glsl, glsl::FMA, ops[0], ops[1], ops[2]])
+                    self.d(
+                        op::EXT_INST,
+                        ty,
+                        &[self.glsl, glsl::FMA, ops[0], ops[1], ops[2]],
+                    )
                 } else {
                     let ty_i = ty;
                     let m = self.d(op::I_MUL, ty_i, &[ops[0], ops[1]]);
@@ -2399,10 +2427,7 @@ impl<'a> Emitter<'a> {
                 let (x, y) = if xcat == ycat {
                     (x, y)
                 } else {
-                    (
-                        self.cast_num(x, xcat, ycat, lanes),
-                        y,
-                    )
+                    (self.cast_num(x, xcat, ycat, lanes), y)
                 };
                 let ty = self.val_ty(ycat, lanes);
                 self.d(op::SELECT, ty, &[c, x, y])
@@ -2457,7 +2482,13 @@ impl<'a> Emitter<'a> {
     fn f_bin(&mut self, _op: Ops, cat: Cat, ty: u32, ops: &[u32], fop: u16, iop: u16) -> u32 {
         if cat.is_float() {
             self.d(fop, ty, &[ops[0], ops[1]])
-        } else if cat == (Cat::Int { bits: 32, signed: false }) && iop == op::S_DIV {
+        } else if cat
+            == (Cat::Int {
+                bits: 32,
+                signed: false,
+            })
+            && iop == op::S_DIV
+        {
             self.d(op::U_DIV, ty, &[ops[0], ops[1]])
         } else {
             self.d(iop, ty, &[ops[0], ops[1]])
@@ -2516,9 +2547,10 @@ impl<'a> Emitter<'a> {
         // ---- snapshot the linear list -------------------------------------
         for u in lst {
             let numel = match self.ctx.shape(u) {
-                Ok(Some(s)) if !s.is_empty() => {
-                    s.iter().map(|x| x.clone().as_i64_or_panic()).product::<i64>() as u32
-                }
+                Ok(Some(s)) if !s.is_empty() => s
+                    .iter()
+                    .map(|x| x.clone().as_i64_or_panic())
+                    .product::<i64>() as u32,
                 _ => 1,
             };
             let info = Info {
@@ -2719,7 +2751,11 @@ impl<'a> Emitter<'a> {
                 + self.func.len(),
         );
         out.push(0x0723_0203); // magic
-        out.push(if self.caps.spirv13 { 0x0001_0300 } else { 0x0001_0000 });
+        out.push(if self.caps.spirv13 {
+            0x0001_0300
+        } else {
+            0x0001_0000
+        });
         out.push(0);
         out.push(0); // bound, patched below
         out.push(0); // schema

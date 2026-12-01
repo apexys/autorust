@@ -33,7 +33,11 @@ fn nll_loss_reductions() {
     let ctx = Ctx::new();
     let x = log_probs(&ctx);
     let y = labels(&ctx, &[0, 1], &[2]);
-    close(&vals(&x.nll_loss(&y, None, None, "none")), &[1.0, 1.5], 1e-6);
+    close(
+        &vals(&x.nll_loss(&y, None, None, "none")),
+        &[1.0, 1.5],
+        1e-6,
+    );
     close(&vals(&x.nll_loss(&y, None, None, "mean")), &[1.25], 1e-6);
     close(&vals(&x.nll_loss(&y, None, None, "sum")), &[2.5], 1e-6);
 }

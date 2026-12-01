@@ -120,6 +120,38 @@ impl CompileCache {
 }
 
 /// The CUDA context/stream pair shared by allocator, compiler and programs.
+/// Host staging chunk for bulk copies. Pageable `cuMemcpy*` on this class of
+/// card runs at ~0.3-0.8 GB/s; DMA from a pinned buffer reaches the PCIe rate.
+/// One reusable buffer per thread bounds the pinned footprint to 64 MiB.
+const PINNED_CHUNK: usize = 64 << 20;
+
+thread_local! {
+    static PINNED: RefCell<Option<(*mut std::ffi::c_void, usize)>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with a pinned host buffer of at least `len` bytes.
+fn with_pinned<R>(len: usize, f: impl FnOnce(*mut u8) -> R) -> R {
+    PINNED.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let ptr = match *slot {
+            Some((p, cap)) if cap >= len => p,
+            _ => {
+                if let Some((p, _)) = slot.take() {
+                    unsafe {
+                        result::free_host(p).ok();
+                    }
+                }
+                let cap = len.next_power_of_two().max(1 << 20);
+                let p = unsafe { result::malloc_host(cap, 0) }
+                    .unwrap_or_else(|e| panic!("TGERR: cuMemHostAlloc: {e}"));
+                *slot = Some((p, cap));
+                p
+            }
+        };
+        f(ptr as *mut u8)
+    })
+}
+
 struct CudaInner {
     ctx: Arc<CudaContext>,
     stream: Arc<CudaStream>,
@@ -653,17 +685,80 @@ impl BackendAllocator for CudaAllocator {
         drop(o); // CudaSlice drop => cuMemFree_v2
     }
     fn _copyin(&self, dest: &dyn OpaqueT, src: &[u8]) {
-        // Blocking copy (`cuMemcpyHtoD_v2`); python posts async through a retained
-        // staging buffer (`pending_copyin`), we keep it synchronous.
         self.inner.ctx.bind_to_thread().ok();
-        unsafe { result::memcpy_htod_sync::<u8>(cuda_of(dest).ptr(), src) }
-            .unwrap_or_else(|e| panic!("TGERR: cuMemcpyHtoD_v2: {e}"));
+        let dptr = cuda_of(dest).ptr();
+        if src.is_empty() {
+            return;
+        }
+        // The staged `Tensor::from_slice` bytes come from an ordinary Vec
+        // (pageable); copy them through a pinned chunk and DMA asynchronously.
+        // Small uploads keep the simple synchronous path.
+        if src.len() <= (1 << 16) {
+            unsafe { result::memcpy_htod_sync::<u8>(dptr, src) }
+                .unwrap_or_else(|e| panic!("TGERR: cuMemcpyHtoD_v2: {e}"));
+            return;
+        }
+        let stream = self.inner.stream.cu_stream();
+        let t0 = std::time::Instant::now();
+        for (i, chunk) in src.chunks(PINNED_CHUNK).enumerate() {
+            let off = (i * PINNED_CHUNK) as u64;
+            with_pinned(chunk.len(), |p| unsafe {
+                std::ptr::copy_nonoverlapping(chunk.as_ptr(), p, chunk.len());
+                result::memcpy_htod_async::<u8>(
+                    dptr + off,
+                    std::slice::from_raw_parts(p, chunk.len()),
+                    stream,
+                )
+                .unwrap_or_else(|e| panic!("TGERR: cuMemcpyHtoDAsync_v2: {e}"));
+            });
+            self.inner.synchronize();
+        }
+        if crate::engine::prof::enabled() {
+            let dt = t0.elapsed().as_secs_f64();
+            eprintln!(
+                "[copyin] {} MiB {dt:.3}s ({:.2} GB/s)",
+                src.len() >> 20,
+                src.len() as f64 / dt / 1e9
+            );
+        }
     }
     fn _copyout(&self, dest: &mut [u8], src: &dyn OpaqueT) {
         self.inner.ctx.bind_to_thread().ok();
         self.inner.synchronize();
-        unsafe { result::memcpy_dtoh_sync::<u8>(dest, cuda_of(src).ptr()) }
-            .unwrap_or_else(|e| panic!("TGERR: cuMemcpyDtoH_v2: {e}"));
+        let sptr = cuda_of(src).ptr();
+        if dest.is_empty() {
+            return;
+        }
+        if dest.len() <= (1 << 16) {
+            unsafe { result::memcpy_dtoh_sync::<u8>(dest, sptr) }
+                .unwrap_or_else(|e| panic!("TGERR: cuMemcpyDtoH_v2: {e}"));
+            return;
+        }
+        let stream = self.inner.stream.cu_stream();
+        let t0 = std::time::Instant::now();
+        for (i, chunk) in dest.chunks_mut(PINNED_CHUNK).enumerate() {
+            let off = (i * PINNED_CHUNK) as u64;
+            with_pinned(chunk.len(), |p| unsafe {
+                result::memcpy_dtoh_async::<u8>(
+                    std::slice::from_raw_parts_mut(p, chunk.len()),
+                    sptr + off,
+                    stream,
+                )
+                .unwrap_or_else(|e| panic!("TGERR: cuMemcpyDtoHAsync_v2: {e}"));
+            });
+            self.inner.synchronize();
+            with_pinned(chunk.len(), |p| unsafe {
+                std::ptr::copy_nonoverlapping(p, chunk.as_mut_ptr(), chunk.len());
+            });
+        }
+        if crate::engine::prof::enabled() {
+            let dt = t0.elapsed().as_secs_f64();
+            eprintln!(
+                "[copyout] {} MiB {dt:.3}s ({:.2} GB/s)",
+                dest.len() >> 20,
+                dest.len() as f64 / dt / 1e9
+            );
+        }
     }
     fn _copy_into(&self, dest: &dyn OpaqueT, src: &dyn OpaqueT) {
         assert_eq!(dest.size(), src.size(), "TGERR: copy size mismatch");

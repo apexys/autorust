@@ -309,11 +309,16 @@ fn build_pm_generate_realize_map() -> PatternMatcher {
         // kernel recomputes the prologue per output column. Record it here and
         // `convert_reduce_to_ranges` stages it once.
         (
-            UPat::op_var(vec![Ops::Reduce]).with_src_any_len(true).named("r"),
+            UPat::op_var(vec![Ops::Reduce])
+                .with_src_any_len(true)
+                .named("r"),
             r_idx(|ictx, ctx, st| {
                 let r = crate::uop::sym::sget(st, "r");
                 let (x, y) = contraction_operands(ctx, r.clone())?;
-                let (sx, sy) = (is_simple_load(ctx, x.clone()), is_simple_load(ctx, y.clone()));
+                let (sx, sy) = (
+                    is_simple_load(ctx, x.clone()),
+                    is_simple_load(ctx, y.clone()),
+                );
                 if sx == sy {
                     return None;
                 }
@@ -362,8 +367,7 @@ fn contraction_root(ctx: &UOpCtx, u: UopId) -> Option<UopId> {
                         _ => break,
                     }
                 }
-                return (ctx.op_of(&mul) == Ops::Mul && ctx.srcs(&mul).len() == 2)
-                    .then_some(cur);
+                return (ctx.op_of(&mul) == Ops::Mul && ctx.srcs(&mul).len() == 2).then_some(cur);
             }
             _ => return None,
         }
@@ -405,8 +409,16 @@ fn is_simple_load(ctx: &UOpCtx, u: UopId) -> bool {
     let mut cur = u;
     for _ in 0..8 {
         match ctx.op_of(&cur) {
-            Ops::Cast | Ops::Contiguous | Ops::Reshape | Ops::Permute | Ops::Pad | Ops::Expand
-            | Ops::Shrink | Ops::Flip | Ops::Bitcast | Ops::Mselect => {
+            Ops::Cast
+            | Ops::Contiguous
+            | Ops::Reshape
+            | Ops::Permute
+            | Ops::Pad
+            | Ops::Expand
+            | Ops::Shrink
+            | Ops::Flip
+            | Ops::Bitcast
+            | Ops::Mselect => {
                 cur = ctx.srcs(&cur)[0].clone();
             }
             Ops::Param | Ops::Buffer | Ops::After => return true,
@@ -685,7 +697,11 @@ fn stage_prologue_in_body(ictx: &mut IndexingContext, ctx: &mut UOpCtx, u: UopId
     if is_view {
         let numel = sp
             .as_ref()
-            .map(|s| s.iter().map(|d| d.clone().as_i128_or_panic()).product::<i128>())
+            .map(|s| {
+                s.iter()
+                    .map(|d| d.clone().as_i128_or_panic())
+                    .product::<i128>()
+            })
             .unwrap_or(0);
         if !crate::helpers::context::training() || numel > 4_000_000 {
             return u;
@@ -1395,7 +1411,11 @@ fn realize_interior_contractions(
             .shape(x)
             .ok()
             .flatten()
-            .map(|s| s.iter().map(|d| d.clone().as_i128_or_panic()).product::<i128>())
+            .map(|s| {
+                s.iter()
+                    .map(|d| d.clone().as_i128_or_panic())
+                    .product::<i128>()
+            })
             .unwrap_or(i128::MAX);
         let macs = out_numel.saturating_mul(k);
         let Some((a, b)) = contraction_operands(ctx, x.clone()) else {
@@ -1556,7 +1576,12 @@ pub fn run_rangeify(ctx: &mut UOpCtx, tsink: UopId, _debug: bool) -> UopId {
     // Host backends: the packed CPU GEMM is ~10x the generated matmul, so an
     // interior contraction with a big reduction is worth its own buffer.
     let t_stage = stage_timer();
-    realize_interior_contractions(ctx, &tsink_toposort, &consumer_map, &mut shared.borrow_mut());
+    realize_interior_contractions(
+        ctx,
+        &tsink_toposort,
+        &consumer_map,
+        &mut shared.borrow_mut(),
+    );
     stage_done("rng.idx.interior", t_stage);
 
     // explicit rangeify

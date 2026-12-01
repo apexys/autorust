@@ -99,7 +99,9 @@ fn vit_session_path_matches_graph_path() {
     let vit = ViT::build(&mut ctx.raw(), 1, 32, 4, 3, 32, 8, 10);
     let vit = vit.into_params();
     let n = 2 * 3 * 32 * 32;
-    let xd: Vec<f32> = (0..n).map(|i| ((i * 29 % 101) as f32 - 50.0) * 0.02).collect();
+    let xd: Vec<f32> = (0..n)
+        .map(|i| ((i * 29 % 101) as f32 - 50.0) * 0.02)
+        .collect();
     let x = Tensor::from_slice(&ctx, &xd, None, None).reshape([2, 3, 32, 32]);
 
     let mut s1 = Session::new();

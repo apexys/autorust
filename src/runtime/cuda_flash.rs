@@ -30,9 +30,6 @@ pub const BQ: i64 = 64;
 /// Keys per streaming step.
 pub const BK: i64 = 32;
 
-/// Entry point name.
-pub const NAME: &str = "ar_flash_f32";
-
 /// The per-call options the fused kernel understands beyond the tensors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -44,13 +41,37 @@ pub struct Options {
     pub h_kv: i64,
 }
 
-/// The CUDA source.
-pub const SRC: &str = r#"
-#define AR_D 64
-#define AR_BQ 64
-#define AR_BK 32
+/// Keys per streaming step for a given head width. D=128 already needs 41 KB
+/// of static shared memory, so the K/V tile shrinks to keep the kernel under
+/// the 48 KB limit.
+fn bk_for(d: i64) -> i64 {
+    if d <= 64 { 32 } else { 8 }
+}
 
-extern "C" __global__ void ar_flash_f32(
+/// Build the CUDA source for head width `d`.
+pub fn src(d: i64) -> String {
+    let name = name(d);
+    let scale = 1.0f64 / (d as f64).sqrt();
+    BODY.replace("__AR_D__", &d.to_string())
+        .replace("__AR_BK__", &bk_for(d).to_string())
+        .replace("__AR_NAME__", &name)
+        .replace("__AR_SCALE__", &format!("{scale:.9}"))
+}
+
+/// Entry point name for head width `d`.
+pub fn name(d: i64) -> String {
+    format!("ar_flash_f32_d{d}")
+}
+
+/// One entry point name for the default (D=64) kernel, kept for callers that
+/// only use the legacy [`run`] helper.
+pub const NAME: &str = "ar_flash_f32_d64";
+const BODY: &str = r#"
+#define AR_D __AR_D__
+#define AR_BQ 64
+#define AR_BK __AR_BK__
+
+extern "C" __global__ void __AR_NAME__(
     const float* __restrict__ Q, const float* __restrict__ K,
     const float* __restrict__ V, float* __restrict__ O,
     const float* __restrict__ M,
@@ -86,7 +107,7 @@ extern "C" __global__ void ar_flash_f32(
     #pragma unroll
     for (int d = 0; d < AR_D; ++d) acc[d] = 0.f;
     float m = -1e30f, l = 0.f;
-    const float scale = 0.125f; /* 1 / sqrt(64) */
+    const float scale = __AR_SCALE__f; /* 1 / sqrt(D) */
 
     for (int k0 = 0; k0 < kend; k0 += AR_BK) {
         for (int i = t; i < AR_BK * AR_D; i += blockDim.x) {
@@ -143,7 +164,7 @@ extern "C" __global__ void ar_flash_f32(
 
 /// Whether the kernel can run this shape on `dev`.
 pub fn supports(n: i64, d: i64) -> bool {
-    d == HEAD_DIM && n > 0
+    (64..=128).contains(&d) && d % 16 == 0 && n > 0
 }
 
 /// One-time notice when tensor-core attention was wanted but the device
@@ -178,6 +199,7 @@ pub fn run(
     b: i64,
     h: i64,
     n: i64,
+    d: i64,
 ) {
     run_ex(
         dev,
@@ -189,6 +211,7 @@ pub fn run(
         b,
         h,
         n,
+        d,
         Options {
             h_kv: h,
             ..Options::default()
@@ -210,10 +233,11 @@ pub fn run_ex(
     b: i64,
     h: i64,
     n: i64,
+    d: i64,
     opts: Options,
 ) {
-    assert!(supports(n, HEAD_DIM), "flash kernel: unsupported shape");
-    launch(dev, q, k, v, o, mask, b, h, n, opts, true);
+    assert!(supports(n, d), "flash kernel: unsupported shape");
+    launch(dev, q, k, v, o, mask, b, h, n, d, opts, true);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -227,6 +251,7 @@ fn launch(
     b: i64,
     h: i64,
     n: i64,
+    d: i64,
     opts: Options,
     wait: bool,
 ) -> Option<f64> {
@@ -239,29 +264,23 @@ fn launch(
         }
     };
     let grid = [((n + BQ - 1) / BQ) as usize, (b * h) as usize, 1];
+    let kernel_name = name(d);
     dev.run_host_kernel(
-        SRC,
-        NAME,
+        &src(d),
+        &kernel_name,
         &signature(),
         &[q.clone(), k.clone(), v.clone(), o.clone(), m.clone()],
         grid,
         Some([BQ as usize, 1, 1]),
-        &vals(n, h, opts),
+        &vals(n, h, d, opts),
         wait,
     );
     let _ = device("CUDA");
     None
 }
 
-fn vals(n: i64, h: i64, opts: Options) -> Vec<i64> {
-    vec![
-        n,
-        HEAD_DIM,
-        opts.causal as i64,
-        opts.has_mask as i64,
-        h,
-        opts.h_kv,
-    ]
+fn vals(n: i64, h: i64, d: i64, opts: Options) -> Vec<i64> {
+    vec![n, d, opts.causal as i64, opts.has_mask as i64, h, opts.h_kv]
 }
 
 fn signature() -> Vec<(i64, crate::dtype::DTypeId)> {
@@ -289,16 +308,17 @@ pub fn host_call(
     b: i64,
     h: i64,
     n: i64,
+    d: i64,
     opts: Options,
 ) -> crate::engine::session::HostCall {
     crate::engine::session::HostCall {
         device: "CUDA".into(),
-        src: SRC.to_string(),
-        name: NAME.to_string(),
+        src: src(d),
+        name: name(d),
         signature: signature(),
         bufs,
         global: [((n + BQ - 1) / BQ), b * h, 1],
         local: Some([BQ, 1, 1]),
-        vals: vals(n, h, opts),
+        vals: vals(n, h, d, opts),
     }
 }

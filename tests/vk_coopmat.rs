@@ -137,8 +137,12 @@ fn coopmat_gemm_matches_reference() {
                     acc += (a[i * n + kk] as f64) * (b[kk * n + j] as f64);
                 }
                 let o = (i * n + j) * 4;
-                let got =
-                    f32::from_le_bytes([bufs[2][o], bufs[2][o + 1], bufs[2][o + 2], bufs[2][o + 3]]);
+                let got = f32::from_le_bytes([
+                    bufs[2][o],
+                    bufs[2][o + 1],
+                    bufs[2][o + 2],
+                    bufs[2][o + 3],
+                ]);
                 let rel = ((got as f64) - acc).abs() / acc.abs().max(1.0);
                 worst = worst.max(rel);
             }
@@ -197,7 +201,8 @@ fn coopmat_is_used_for_f16_f32_matmul() {
     const M: i64 = 128;
     const N: i64 = 192;
     const K: i64 = 256;
-    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available() {
+    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available()
+    {
         return;
     }
     let a: Vec<f32> = (0..M * K).map(|i| ((i % 11) as f32 - 5.0) * 0.25).collect();
@@ -208,10 +213,20 @@ fn coopmat_is_used_for_f16_f32_matmul() {
     let out = at.dot_dtype(&bt, Some(dtype::FLOAT32));
     let before = autorust::runtime::ops_vk::coop_gemm_count();
     let mut cache = ProgCache::default();
-    let got = tensor_values(&mut ctx.raw(), out.uop(), &mut BufTable::default(), &mut cache);
+    let got = tensor_values(
+        &mut ctx.raw(),
+        out.uop(),
+        &mut BufTable::default(),
+        &mut cache,
+    );
     let used = autorust::runtime::ops_vk::coop_gemm_count() - before;
     assert!(used >= 1, "expected a coopmat dispatch, got {used}");
-    for (i, j) in [(0usize, 0usize), (1, 3), (M as usize / 2, N as usize / 2), (63, 63)] {
+    for (i, j) in [
+        (0usize, 0usize),
+        (1, 3),
+        (M as usize / 2, N as usize / 2),
+        (63, 63),
+    ] {
         let mut acc = 0.0f64;
         for kk in 0..K as usize {
             acc += (a[i * K as usize + kk] as f64) * (b[kk * N as usize + j] as f64);
@@ -227,7 +242,12 @@ fn coopmat_is_used_for_f16_f32_matmul() {
     // A plain f16 dot (16-bit accumulate) must stay on the generated kernel.
     let before = autorust::runtime::ops_vk::coop_gemm_count();
     let plain = at.dot_dtype(&bt, None);
-    let got2 = tensor_values(&mut ctx.raw(), plain.uop(), &mut BufTable::default(), &mut cache);
+    let got2 = tensor_values(
+        &mut ctx.raw(),
+        plain.uop(),
+        &mut BufTable::default(),
+        &mut cache,
+    );
     assert_eq!(
         autorust::runtime::ops_vk::coop_gemm_count(),
         before,
@@ -250,7 +270,8 @@ fn coopmat_handles_bf16_storage() {
     const M: i64 = 128;
     const N: i64 = 192;
     const K: i64 = 256;
-    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available() {
+    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available()
+    {
         return;
     }
     let a: Vec<f32> = (0..M * K).map(|i| ((i % 11) as f32 - 5.0) * 0.25).collect();
@@ -258,7 +279,8 @@ fn coopmat_handles_bf16_storage() {
     for cdt in [Some(dtype::BFLOAT16), Some(dtype::FLOAT32)] {
         for transposed in [false, true] {
             let ctx = Ctx::new();
-            let at = Tensor::from_slice(&ctx, &a, Some(dtype::BFLOAT16), Some("VK")).reshape([M, K]);
+            let at =
+                Tensor::from_slice(&ctx, &a, Some(dtype::BFLOAT16), Some("VK")).reshape([M, K]);
             let bt = if transposed {
                 Tensor::from_slice(&ctx, &b, Some(dtype::BFLOAT16), Some("VK"))
                     .reshape([N, K])
@@ -269,9 +291,17 @@ fn coopmat_handles_bf16_storage() {
             let out = at.dot_dtype(&bt, cdt);
             let before = autorust::runtime::ops_vk::coop_gemm_count();
             let mut cache = ProgCache::default();
-            let got = tensor_values(&mut ctx.raw(), out.uop(), &mut BufTable::default(), &mut cache);
+            let got = tensor_values(
+                &mut ctx.raw(),
+                out.uop(),
+                &mut BufTable::default(),
+                &mut cache,
+            );
             let used = autorust::runtime::ops_vk::coop_gemm_count() - before;
-            assert!(used >= 1, "a dispatch for c_dtype {cdt:?}, transposed={transposed} (got {used})");
+            assert!(
+                used >= 1,
+                "a dispatch for c_dtype {cdt:?}, transposed={transposed} (got {used})"
+            );
             // Reference in f64 over the same operand values (the transposed view
             // reads the buffer column-major, exactly as the descriptor says).
             for (i, j) in [(0usize, 0usize), (2, 5), (31, 17), (63, 63)] {
@@ -308,7 +338,8 @@ fn coopmat_handles_a_biased_linear() {
     use autorust::tensor::nn::Linear;
     use autorust::tensor::{Ctx, Tensor};
 
-    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available() {
+    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available()
+    {
         return;
     }
     let (m, n, k) = (128i64, 192, 256);
@@ -326,7 +357,12 @@ fn coopmat_handles_a_biased_linear() {
         };
         let out = lin.forward(&xt);
         let mut cache = ProgCache::default();
-        tensor_values(&mut ctx.raw(), out.uop(), &mut BufTable::default(), &mut cache)
+        tensor_values(
+            &mut ctx.raw(),
+            out.uop(),
+            &mut BufTable::default(),
+            &mut cache,
+        )
     };
     let before = autorust::runtime::ops_vk::coop_gemm_count();
     let got = run(Some("VK"));
@@ -354,10 +390,13 @@ fn coopmat_handles_mixed_precision_linear() {
     use autorust::tensor::nn::Linear;
     use autorust::tensor::{Ctx, Tensor};
 
-    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available() {
+    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available()
+    {
         return;
     }
-    let tc_on = std::env::var("USE_TC").map(|v| v != "0" && v != "false").unwrap_or(true);
+    let tc_on = std::env::var("USE_TC")
+        .map(|v| v != "0" && v != "false")
+        .unwrap_or(true);
     let (m, n, k) = (128i64, 192, 256);
     let ctx = Ctx::new();
     let x: Vec<f32> = (0..m * k).map(|i| ((i % 11) as f32 - 5.0) * 0.25).collect();
@@ -373,7 +412,12 @@ fn coopmat_handles_mixed_precision_linear() {
         };
         let out = lin.forward(&xt);
         let mut cache = ProgCache::default();
-        tensor_values(&mut ctx.raw(), out.uop(), &mut BufTable::default(), &mut cache)
+        tensor_values(
+            &mut ctx.raw(),
+            out.uop(),
+            &mut BufTable::default(),
+            &mut cache,
+        )
     };
     let before = autorust::runtime::ops_vk::coop_gemm_count();
     let got = run(Some("VK"));
@@ -404,12 +448,15 @@ fn coopmat_handles_a_batched_dot() {
     use autorust::runtime::buffer::BufTable;
     use autorust::tensor::{Ctx, Tensor};
 
-    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available() {
+    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available()
+    {
         return;
     }
     let (b, m, n, k) = (8i64, 32i64, 64i64, 96i64);
     let ctx = Ctx::new();
-    let x: Vec<f32> = (0..b * m * k).map(|i| ((i % 11) as f32 - 5.0) * 0.25).collect();
+    let x: Vec<f32> = (0..b * m * k)
+        .map(|i| ((i % 11) as f32 - 5.0) * 0.25)
+        .collect();
     let w: Vec<f32> = (0..n * k).map(|i| ((i % 7) as f32 - 3.0) * 0.5).collect();
     let run = |dev: Option<&str>| {
         let xt = Tensor::from_slice(&ctx, &x, Some(dtype::FLOAT32), dev).reshape([b, m, k]);
@@ -420,7 +467,12 @@ fn coopmat_handles_a_batched_dot() {
             .transpose(0, 1);
         let out = xt.dot(&wt);
         let mut cache = ProgCache::default();
-        tensor_values(&mut ctx.raw(), out.uop(), &mut BufTable::default(), &mut cache)
+        tensor_values(
+            &mut ctx.raw(),
+            out.uop(),
+            &mut BufTable::default(),
+            &mut cache,
+        )
     };
     let before = autorust::runtime::ops_vk::coop_gemm_count();
     let got = run(Some("VK"));
@@ -447,7 +499,8 @@ fn coopmat_handles_a_residual_linear() {
     use autorust::tensor::nn::Linear;
     use autorust::tensor::{Ctx, Tensor};
 
-    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available() {
+    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available()
+    {
         return;
     }
     let (m, n, k) = (64i64, 96, 128);
@@ -467,7 +520,12 @@ fn coopmat_handles_a_residual_linear() {
         };
         let out = lin.forward(&xt).add(&rt);
         let mut cache = ProgCache::default();
-        tensor_values(&mut ctx.raw(), out.uop(), &mut BufTable::default(), &mut cache)
+        tensor_values(
+            &mut ctx.raw(),
+            out.uop(),
+            &mut BufTable::default(),
+            &mut cache,
+        )
     };
     let before = autorust::runtime::ops_vk::coop_gemm_count();
     let got = run(Some("VK"));
@@ -501,18 +559,28 @@ fn coopmat_handles_the_attention_score_matmul() {
 
     fn run(dev: Option<&str>, b: i64, m: i64, n: i64, k: i64) -> Vec<f64> {
         let ctx = Ctx::new();
-        let q: Vec<f32> = (0..b * m * k).map(|i| ((i % 13) as f32 - 6.0) * 0.05).collect();
-        let kt: Vec<f32> = (0..b * n * k).map(|i| ((i % 7) as f32 - 3.0) * 0.05).collect();
+        let q: Vec<f32> = (0..b * m * k)
+            .map(|i| ((i % 13) as f32 - 6.0) * 0.05)
+            .collect();
+        let kt: Vec<f32> = (0..b * n * k)
+            .map(|i| ((i % 7) as f32 - 3.0) * 0.05)
+            .collect();
         let qt = Tensor::from_slice(&ctx, &q, Some(dtype::BFLOAT16), dev).reshape([b, m, k]);
         let ktt = Tensor::from_slice(&ctx, &kt, Some(dtype::BFLOAT16), dev)
             .reshape([b, n, k])
             .transpose(1, 2);
         let out = qt.dot_dtype(&ktt, Some(dtype::FLOAT32));
         let mut cache = ProgCache::default();
-        tensor_values(&mut ctx.raw(), out.uop(), &mut BufTable::default(), &mut cache)
+        tensor_values(
+            &mut ctx.raw(),
+            out.uop(),
+            &mut BufTable::default(),
+            &mut cache,
+        )
     }
 
-    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available() {
+    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available()
+    {
         return;
     }
     let (b, m, n, k) = (8i64, 197, 197, 64);
@@ -548,8 +616,12 @@ fn coopmat_handles_a_two_axis_batch() {
 
     fn run(dev: Option<&str>, b: i64, s: i64, h: i64, d: i64) -> Vec<f64> {
         let ctx = Ctx::new();
-        let q: Vec<f32> = (0..b * s * h * d).map(|i| ((i % 11) as f32 - 5.0) * 0.05).collect();
-        let k: Vec<f32> = (0..b * s * h * d).map(|i| ((i % 7) as f32 - 3.0) * 0.05).collect();
+        let q: Vec<f32> = (0..b * s * h * d)
+            .map(|i| ((i % 11) as f32 - 5.0) * 0.05)
+            .collect();
+        let k: Vec<f32> = (0..b * s * h * d)
+            .map(|i| ((i % 7) as f32 - 3.0) * 0.05)
+            .collect();
         let qt = Tensor::from_slice(&ctx, &q, Some(dtype::BFLOAT16), dev)
             .reshape([b, s, h, d])
             .permute(&[0, 2, 1, 3]);
@@ -559,10 +631,16 @@ fn coopmat_handles_a_two_axis_batch() {
         // scores[b,h,i,j] = sum_d Q[b,h,i,d] * K[b,h,j,d]
         let scores = qt.dot_dtype(&kt.permute(&[0, 1, 3, 2]), Some(dtype::FLOAT32));
         let mut cache = ProgCache::default();
-        tensor_values(&mut ctx.raw(), scores.uop(), &mut BufTable::default(), &mut cache)
+        tensor_values(
+            &mut ctx.raw(),
+            scores.uop(),
+            &mut BufTable::default(),
+            &mut cache,
+        )
     }
 
-    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available() {
+    if !autorust::runtime::ops_vk::available() || !autorust::runtime::ops_vk::coop_gemm_available()
+    {
         return;
     }
     // The ViT's own geometry, and a small one that keeps the test fast.

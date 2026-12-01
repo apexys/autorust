@@ -1654,42 +1654,41 @@ fn try_matmul_tiling(k: &mut Scheduler, ctx: &mut UOpCtx) -> bool {
         let want_ln = (dln as i64).clamp(1, 64);
         // Largest register tile (UPCAST) that divides the extent; the block
         // tile is then the largest thread count that divides the rest.
-        let axis_pick =
-            |ext: i64, want_threads: i64, want_up: i64, is_m: bool| -> (i64, i64) {
-                let plan = |up: i64| -> Option<(i64, i64)> {
-                    if up < 1 || ext % up != 0 {
-                        return None;
-                    }
-                    for threads in [want_threads, 8, 4, 2] {
-                        let cand = threads * up;
-                        if cand <= ext && ext % cand == 0 {
-                            return Some((cand, threads));
-                        }
-                    }
-                    None
-                };
-                let threads_of = |up: i64| plan(up).map(|(_, t)| t).unwrap_or(0);
-                let mut up = [want_up, 4, 2]
-                    .into_iter()
-                    .find(|s| *s >= 1 && ext % s == 0)
-                    .unwrap_or(1);
-                // A prime row count (e.g. ViT's 1576 = 8*197 at batch 8) leaves
-                // the M axis with a single thread: 16-thread blocks and a 2x
-                // slower GEMM. Step the register tile down when a smaller one
-                // buys >= 2 threads.
-                if large
-                    && is_m
-                    && threads_of(up) < 2
-                    && let Some(better) = [want_up, 4, 2]
-                        .into_iter()
-                        .filter(|s| *s < up)
-                        .find(|s| threads_of(*s) >= 2)
-                {
-                    up = better;
+        let axis_pick = |ext: i64, want_threads: i64, want_up: i64, is_m: bool| -> (i64, i64) {
+            let plan = |up: i64| -> Option<(i64, i64)> {
+                if up < 1 || ext % up != 0 {
+                    return None;
                 }
-                let local = plan(up).map(|(l, _)| l).unwrap_or(1);
-                (local, up)
+                for threads in [want_threads, 8, 4, 2] {
+                    let cand = threads * up;
+                    if cand <= ext && ext % cand == 0 {
+                        return Some((cand, threads));
+                    }
+                }
+                None
             };
+            let threads_of = |up: i64| plan(up).map(|(_, t)| t).unwrap_or(0);
+            let mut up = [want_up, 4, 2]
+                .into_iter()
+                .find(|s| *s >= 1 && ext % s == 0)
+                .unwrap_or(1);
+            // A prime row count (e.g. ViT's 1576 = 8*197 at batch 8) leaves
+            // the M axis with a single thread: 16-thread blocks and a 2x
+            // slower GEMM. Step the register tile down when a smaller one
+            // buys >= 2 threads.
+            if large
+                && is_m
+                && threads_of(up) < 2
+                && let Some(better) = [want_up, 4, 2]
+                    .into_iter()
+                    .filter(|s| *s < up)
+                    .find(|s| threads_of(*s) >= 2)
+            {
+                up = better;
+            }
+            let local = plan(up).map(|(l, _)| l).unwrap_or(1);
+            (local, up)
+        };
         // `matmul_ranges` returns A's and B's private ranges in operand order,
         // not necessarily the row/column order of the store. Tiling either axis
         // is legal, but one orientation can leave a prime extent as the M axis

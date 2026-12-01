@@ -277,8 +277,7 @@ pub fn select_fastest_device() -> String {
         return cached;
     }
     let total = Duration::from_millis(env_ms("AUTORUST_AUTOTUNE_TIMEOUT_MS", 120_000));
-    let per_device =
-        Duration::from_millis(env_ms("AUTORUST_AUTOTUNE_DEVICE_TIMEOUT_MS", 60_000));
+    let per_device = Duration::from_millis(env_ms("AUTORUST_AUTOTUNE_DEVICE_TIMEOUT_MS", 60_000));
     if !quiet {
         eprintln!(
             "autotune: benchmarking {} ({}s/device, {}s total)",

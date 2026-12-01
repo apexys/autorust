@@ -245,10 +245,11 @@ pub fn plan(g: &crate::schedule::host_gemm::HostGemm) -> Option<Plan> {
         return None;
     }
     // The MMA itself reads 16-bit operands; anything above was staged.
-    let dt_ok = stage_a != Stage::Direct || stage_b != Stage::Direct
+    let dt_ok = stage_a != Stage::Direct
+        || stage_b != Stage::Direct
         || (g.dtype == dtype::FLOAT16 || g.dtype == dtype::BFLOAT16);
-    let c_ok = g.c_dtype == dtype::FLOAT32
-        || (g.c_dtype == dtype::BFLOAT16 && g.dtype == dtype::BFLOAT16);
+    let c_ok =
+        g.c_dtype == dtype::FLOAT32 || (g.c_dtype == dtype::BFLOAT16 && g.dtype == dtype::BFLOAT16);
     if !dt_ok
         || !c_ok
         || g.batch < 1
@@ -373,11 +374,7 @@ pub fn module(p: Plan) -> Option<Vec<u32>> {
 
 /// Workgroup count for [`module`] over an `m x n` output tile grid.
 pub fn grid(m: usize, n: usize) -> [u32; 3] {
-    [
-        m.div_ceil(M_TILE) as u32,
-        n.div_ceil(N_TILE) as u32,
-        1,
-    ]
+    [m.div_ceil(M_TILE) as u32, n.div_ceil(N_TILE) as u32, 1]
 }
 
 #[cfg(test)]
@@ -441,7 +438,12 @@ mod tests {
         // The patcher itself accepts any plan; the tiling rules live in `plan`,
         // which needs a descriptor, so check the module's structural invariants.
         for (m, n, k) in [(8u32, 768u32, 768u32), (1576, 32, 768), (1576, 768, 760)] {
-            let p = Plan { m: m as usize, n: n as usize, k: k as usize, ..base };
+            let p = Plan {
+                m: m as usize,
+                n: n as usize,
+                k: k as usize,
+                ..base
+            };
             assert!(module(p).is_some(), "the patcher is shape-agnostic");
         }
         assert_eq!(base.la, ROW_MAJOR);
@@ -708,10 +710,7 @@ pub fn epilogue_bf16(n: usize, count: usize) -> Option<Vec<u32>> {
         return None;
     }
     let mut out = EPILOGUE_BF16.to_vec();
-    for (sent, val) in [
-        (SENTINEL_EPI_N, n),
-        (SENTINEL_EPI_COUNT, count),
-    ] {
+    for (sent, val) in [(SENTINEL_EPI_N, n), (SENTINEL_EPI_COUNT, count)] {
         let mut hits = out.iter_mut().filter(|w| **w == sent);
         let first = hits.next()?;
         if hits.next().is_some() {
@@ -845,10 +844,7 @@ pub fn epilogue_f32(n: usize, count: usize) -> Option<Vec<u32>> {
         return None;
     }
     let mut out = EPILOGUE_F32.to_vec();
-    for (sent, val) in [
-        (SENTINEL_EPI32_N, n),
-        (SENTINEL_EPI32_COUNT, count),
-    ] {
+    for (sent, val) in [(SENTINEL_EPI32_N, n), (SENTINEL_EPI32_COUNT, count)] {
         let mut hits = out.iter_mut().filter(|w| **w == sent);
         let first = hits.next()?;
         if hits.next().is_some() {
@@ -915,10 +911,7 @@ pub fn epilogue_bf16_bias_f32(n: usize, count: usize) -> Option<Vec<u32>> {
         return None;
     }
     let mut out = EPILOGUE_BF16_BIAS_F32.to_vec();
-    for (sent, val) in [
-        (SENTINEL_EPIM_N, n),
-        (SENTINEL_EPIM_COUNT, count),
-    ] {
+    for (sent, val) in [(SENTINEL_EPIM_N, n), (SENTINEL_EPIM_COUNT, count)] {
         let mut hits = out.iter_mut().filter(|w| **w == sent);
         let first = hits.next()?;
         if hits.next().is_some() {
@@ -990,10 +983,7 @@ pub fn epilogue_res(n: usize, count: usize) -> Option<Vec<u32>> {
         return None;
     }
     let mut out = EPILOGUE_RES.to_vec();
-    for (sent, val) in [
-        (SENTINEL_EPIR_N, n),
-        (SENTINEL_EPIR_COUNT, count),
-    ] {
+    for (sent, val) in [(SENTINEL_EPIR_N, n), (SENTINEL_EPIR_COUNT, count)] {
         let mut hits = out.iter_mut().filter(|w| **w == sent);
         let first = hits.next()?;
         if hits.next().is_some() {

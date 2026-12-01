@@ -155,6 +155,7 @@ used by attention).
 | `AUTORUST_CONV1X1` | `0` to disable | on (CUDA) | Lower a 1x1 conv with groups=1, stride=1, dilation=1 and zero padding as `[B*H*W, Cin] @ [Cin, Cout]` instead of the 3-axis conv path. CUDA-only; CPU/CL/VK keep the existing path. |
 | `AUTORUST_CONV1X1_MIN_M` | integer rows | `2048` | Minimum `B*H*W` for the 1x1 fast path; smaller spatial maps (UNet bottlenecks) stay on the generated conv. |
 | `AUTORUST_MAX_KERNEL_BUFFERS` | integer, `0` disables | per device (`METAL` 31, `VK` from `maxPerStageDescriptorStorageBuffers`, otherwise none) | Kernel-buffer limit used by the scheduler's `pm_limit_bufs`: a node whose fused kernel would read more buffers than this gets its elementwise sources bufferized. Upstream's `MAX_KERNEL_BUFFERS`. |
+| `AUTORUST_BULK_F32` | `0` disables | on | Pack/unpack `f32` host data with one `memcpy` instead of a per-element encode/decode loop (little-endian only). `Tensor::from_slice` uploads are ~2x faster on large arrays. |
 
 ### Dtypes and the RAYON evaluator
 

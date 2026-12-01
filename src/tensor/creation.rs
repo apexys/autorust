@@ -664,7 +664,7 @@ pub fn copy_to_device(ctx: &mut UOpCtx, x: UopId, device: &str) -> UopId {
 /// then a cast), then `COPY` to the canonical device when it is not "PYTHON".
 /// The byte packing itself is a Python-side buffer effect and does not appear
 /// in the graph.
-pub fn from_slice<T: SliceElem>(
+pub fn from_slice<T: SliceElem + 'static>(
     ctx: &mut UOpCtx,
     data: &[T],
     dtype: Option<DTypeId>,
@@ -699,7 +699,7 @@ pub fn from_slice<T: SliceElem>(
     // that changes width goes through the f64 cast bridge.
     let native = T::default_dtype();
     let packed: Vec<u8> = if bdtype == native {
-        data.iter().flat_map(|v| v.encode_native()).collect()
+        pack_native(data)
     } else {
         data.iter()
             .flat_map(|v| crate::runtime::interp::to_storage_scalar(v.to_f64(), bdtype))
@@ -721,6 +721,27 @@ pub fn from_slice<T: SliceElem>(
     {
         let __u = ret;
         Tensor::from_uop(ctx, __u)
+    }
+}
+
+/// Pack a host slice into little-endian bytes. f32 gets one bulk memcpy;
+/// the generic path encodes element by element (each `encode_native` allocates).
+fn pack_native<T: SliceElem + 'static>(data: &[T]) -> Vec<u8> {
+    if std::any::TypeId::of::<T>() == std::any::TypeId::of::<f32>()
+        && cfg!(target_endian = "little")
+        && crate::helpers::env::get("AUTORUST_BULK_F32")
+            .map(|v| v != "0")
+            .unwrap_or(true)
+    {
+        let n = data.len() * 4;
+        let mut out = Vec::with_capacity(n);
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, out.as_mut_ptr(), n);
+            out.set_len(n);
+        }
+        out
+    } else {
+        data.iter().flat_map(|v| v.encode_native()).collect()
     }
 }
 

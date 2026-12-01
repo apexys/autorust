@@ -2,9 +2,9 @@
 
 use super::linalg::least_squares;
 use super::{
-    dtype_from_debug, float_dtype, meta_f64, meta_i64, meta_str_optional, put_meta, read_labels,
-    read_matrix, read_target, require_fitted, state_f64, tensor_from_f64, ClassicError, Persist,
-    Result,
+    ClassicError, Persist, Result, dtype_from_debug, float_dtype, meta_f64, meta_i64,
+    meta_str_optional, put_meta, read_labels, read_matrix, read_target, require_fitted, state_f64,
+    tensor_from_f64,
 };
 use crate::dtype::DTypeId;
 use crate::tensor::state::State;

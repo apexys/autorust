@@ -83,7 +83,7 @@ fn run_tc(
     }
     let dev = device("CUDA");
     let ov = |t: &Tensor| t.realized_buffer().expect("realized").get_buf(&dev);
-    autorust::runtime::cuda_flash_tc::run(&dev, &ov(q), &ov(k), &ov(v), &ov(&out), b, h, n);
+    autorust::runtime::cuda_flash_tc::run(&dev, &ov(q), &ov(k), &ov(v), &ov(&out), b, h, n, d);
     out.to_list::<f32>(sess)
 }
 
@@ -113,7 +113,7 @@ fn run_scalar(
     }
     let dev = device("CUDA");
     let ov = |t: &Tensor| t.realized_buffer().expect("realized").get_buf(&dev);
-    autorust::runtime::cuda_flash::run(&dev, &ov(q), &ov(k), &ov(v), &ov(&out), b, h, n);
+    autorust::runtime::cuda_flash::run(&dev, &ov(q), &ov(k), &ov(v), &ov(&out), b, h, n, d);
     out.to_list::<f32>(sess)
 }
 
@@ -129,37 +129,41 @@ fn tc_matches_reference() {
     let s = Settings::default();
     let ctx = Ctx::new();
     let mut sess = autorust::engine::session::Session::new();
-    let (b, h, d) = (1i64, 6i64, 64i64);
-    for n in [1i64, 7, 8, 31, 32, 33, 63, 64, 65, 100, 224, 789] {
-        if !autorust::runtime::cuda_flash_tc::supported(n, d, &s) {
-            panic!("expected tensor-core kernel to support n={n}, d={d}");
+    // D=128 uses the BK=16 synchronous variant (and the scalar kernel has a
+    // matching 128-wide layout), so both widths must agree with the reference.
+    for d in [64i64, 128] {
+        let (b, h) = (1i64, 6i64);
+        for n in [1i64, 7, 8, 31, 32, 33, 63, 64, 65, 100, 224, 789] {
+            if !autorust::runtime::cuda_flash_tc::supported(n, d, &s) {
+                panic!("expected tensor-core kernel to support n={n}, d={d}");
+            }
+            let qd = fill((b * h * n * d) as usize, 3);
+            let kd = fill((b * h * n * d) as usize, 11);
+            let vd = fill((b * h * n * d) as usize, 19);
+            let q = Tensor::from_slice(&ctx, &qd, None, Some("CUDA")).reshape([b, h, n, d]);
+            let k = Tensor::from_slice(&ctx, &kd, None, Some("CUDA")).reshape([b, h, n, d]);
+            let v = Tensor::from_slice(&ctx, &vd, None, Some("CUDA")).reshape([b, h, n, d]);
+            let want = sdpa_ref(&qd, &kd, &vd, b, h, n, d);
+            let exact = run_scalar(&ctx, &mut sess, &q, &k, &v, b, h, n, d);
+            let got = run_tc(&ctx, &mut sess, &q, &k, &v, b, h, n, d);
+            let maxd = |a: &[f32], c: &[f32]| {
+                a.iter()
+                    .zip(c)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f32, f32::max)
+            };
+            eprintln!(
+                "n={n}: scalar-vs-ref {:e}, tc-vs-ref {:e}, tc-vs-scalar {:e}",
+                maxd(&exact, &want),
+                maxd(&got, &want),
+                maxd(&got, &exact)
+            );
+            assert!(
+                maxd(&got, &want) < 5e-3,
+                "n={n} d={d}: tc vs scalar-ref maxabs {:e}",
+                maxd(&got, &want)
+            );
         }
-        let qd = fill((b * h * n * d) as usize, 3);
-        let kd = fill((b * h * n * d) as usize, 11);
-        let vd = fill((b * h * n * d) as usize, 19);
-        let q = Tensor::from_slice(&ctx, &qd, None, Some("CUDA")).reshape([b, h, n, d]);
-        let k = Tensor::from_slice(&ctx, &kd, None, Some("CUDA")).reshape([b, h, n, d]);
-        let v = Tensor::from_slice(&ctx, &vd, None, Some("CUDA")).reshape([b, h, n, d]);
-        let want = sdpa_ref(&qd, &kd, &vd, b, h, n, d);
-        let exact = run_scalar(&ctx, &mut sess, &q, &k, &v, b, h, n, d);
-        let got = run_tc(&ctx, &mut sess, &q, &k, &v, b, h, n, d);
-        let maxd = |a: &[f32], c: &[f32]| {
-            a.iter()
-                .zip(c)
-                .map(|(x, y)| (x - y).abs())
-                .fold(0.0f32, f32::max)
-        };
-        eprintln!(
-            "n={n}: scalar-vs-ref {:e}, tc-vs-ref {:e}, tc-vs-scalar {:e}",
-            maxd(&exact, &want),
-            maxd(&got, &want),
-            maxd(&got, &exact)
-        );
-        assert!(
-            maxd(&got, &want) < 5e-3,
-            "n={n}: tc vs scalar-ref maxabs {:e}",
-            maxd(&got, &want)
-        );
     }
 }
 
@@ -178,9 +182,16 @@ fn tc_gate_respects_settings() {
     assert!(autorust::runtime::cuda_flash_tc::supported(64, 64, &s));
     s.tensor_cores = false;
     assert!(!autorust::runtime::cuda_flash_tc::supported(64, 64, &s));
-    assert!(!autorust::runtime::cuda_flash_tc::supported(
+    // D=128 has a dedicated BK=16 synchronous variant (see `src`); widths
+    // without a layout are rejected.
+    assert!(autorust::runtime::cuda_flash_tc::supported(
         64,
         128,
+        &Settings::default()
+    ));
+    assert!(!autorust::runtime::cuda_flash_tc::supported(
+        64,
+        96,
         &Settings::default()
     ));
 }
@@ -228,7 +239,7 @@ fn tc_timing_vs_scalar() {
     let ov = |t: &Tensor| t.realized_buffer().expect("realized").get_buf(&dev);
     let (qv, kv, vv, ovv) = (ov(&q), ov(&k), ov(&v), ov(&o));
 
-    autorust::runtime::cuda_flash::run(&dev, &qv, &kv, &vv, &ovv, b, h, n);
+    autorust::runtime::cuda_flash::run(&dev, &qv, &kv, &vv, &ovv, b, h, n, d);
     let run_tc = |async_pipeline: bool| {
         autorust::runtime::cuda_flash_tc::run_ex(
             &dev,
@@ -240,6 +251,7 @@ fn tc_timing_vs_scalar() {
             b,
             h,
             n,
+            d,
             autorust::runtime::cuda_flash_tc::Options {
                 causal: false,
                 has_mask: false,
@@ -265,7 +277,7 @@ fn tc_timing_vs_scalar() {
         t.elapsed().as_secs_f64() * 1e3 / iters as f64
     };
     let scalar_ms = time(10, &|| {
-        autorust::runtime::cuda_flash::run(&dev, &qv, &kv, &vv, &ovv, b, h, n)
+        autorust::runtime::cuda_flash::run(&dev, &qv, &kv, &vv, &ovv, b, h, n, d)
     });
     let tc_ms = time(10, &|| run_tc(true));
     let sync_ms = time(10, &|| run_tc(false));

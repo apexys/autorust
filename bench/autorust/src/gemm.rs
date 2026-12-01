@@ -34,14 +34,78 @@ struct Shape {
 }
 
 const SHAPES: &[Shape] = &[
-    Shape { name: "1024³", batch: 1, m: 1024, n: 1024, k: 1024, transpose_a: false, transpose_b: false },
-    Shape { name: "2048³", batch: 1, m: 2048, n: 2048, k: 2048, transpose_a: false, transpose_b: false },
-    Shape { name: "4096³", batch: 1, m: 4096, n: 4096, k: 4096, transpose_a: false, transpose_b: false },
-    Shape { name: "1024x1024x4096", batch: 1, m: 1024, n: 1024, k: 4096, transpose_a: false, transpose_b: false },
-    Shape { name: "4096x1024x1024", batch: 1, m: 4096, n: 1024, k: 1024, transpose_a: false, transpose_b: false },
-    Shape { name: "TN 2048³", batch: 1, m: 2048, n: 2048, k: 2048, transpose_a: true, transpose_b: false },
-    Shape { name: "NT 2048³", batch: 1, m: 2048, n: 2048, k: 2048, transpose_a: false, transpose_b: true },
-    Shape { name: "batched 8x512³", batch: 8, m: 512, n: 512, k: 512, transpose_a: false, transpose_b: false },
+    Shape {
+        name: "1024³",
+        batch: 1,
+        m: 1024,
+        n: 1024,
+        k: 1024,
+        transpose_a: false,
+        transpose_b: false,
+    },
+    Shape {
+        name: "2048³",
+        batch: 1,
+        m: 2048,
+        n: 2048,
+        k: 2048,
+        transpose_a: false,
+        transpose_b: false,
+    },
+    Shape {
+        name: "4096³",
+        batch: 1,
+        m: 4096,
+        n: 4096,
+        k: 4096,
+        transpose_a: false,
+        transpose_b: false,
+    },
+    Shape {
+        name: "1024x1024x4096",
+        batch: 1,
+        m: 1024,
+        n: 1024,
+        k: 4096,
+        transpose_a: false,
+        transpose_b: false,
+    },
+    Shape {
+        name: "4096x1024x1024",
+        batch: 1,
+        m: 4096,
+        n: 1024,
+        k: 1024,
+        transpose_a: false,
+        transpose_b: false,
+    },
+    Shape {
+        name: "TN 2048³",
+        batch: 1,
+        m: 2048,
+        n: 2048,
+        k: 2048,
+        transpose_a: true,
+        transpose_b: false,
+    },
+    Shape {
+        name: "NT 2048³",
+        batch: 1,
+        m: 2048,
+        n: 2048,
+        k: 2048,
+        transpose_a: false,
+        transpose_b: true,
+    },
+    Shape {
+        name: "batched 8x512³",
+        batch: 8,
+        m: 512,
+        n: 512,
+        k: 512,
+        transpose_a: false,
+        transpose_b: false,
+    },
 ];
 
 fn median(mut xs: Vec<f64>) -> f64 {
@@ -101,10 +165,7 @@ pub fn run(
             // Force completion without copying the (large) result back.
             let rank = y.shape().as_slice().len();
             let ixs = vec![Ix::slice(None, Some(1), 1); rank];
-            let _ = y
-                .getitem(&ixs)
-                .cast(dtype::FLOAT32)
-                .to_list::<f32>(sess);
+            let _ = y.getitem(&ixs).cast(dtype::FLOAT32).to_list::<f32>(sess);
         };
         // First call compiles the kernels; it is excluded from the medians.
         step(&mut jit, sess);

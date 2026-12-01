@@ -87,10 +87,13 @@ impl VkLib {
         let mut out: Vec<DeviceInfo> = Vec::new();
         for pd in pds {
             let props = unsafe { self.instance.get_physical_device_properties(pd) };
-            let qf = unsafe { self.instance.get_physical_device_queue_family_properties(pd) };
-            let queue_family = qf.iter().position(|q| {
-                q.queue_flags.contains(vk::QueueFlags::COMPUTE) && q.queue_count > 0
-            });
+            let qf = unsafe {
+                self.instance
+                    .get_physical_device_queue_family_properties(pd)
+            };
+            let queue_family = qf
+                .iter()
+                .position(|q| q.queue_flags.contains(vk::QueueFlags::COMPUTE) && q.queue_count > 0);
             let Some(queue_family) = queue_family else {
                 continue;
             };
@@ -227,8 +230,7 @@ unsafe fn query_caps(instance: &ash::Instance, pd: vk::PhysicalDevice, api: u32)
         base = unsafe { instance.get_physical_device_features(pd) };
     }
     Caps {
-        f16: f16i8.shader_float16 == vk::TRUE
-            && storage16.storage_buffer16_bit_access == vk::TRUE,
+        f16: f16i8.shader_float16 == vk::TRUE && storage16.storage_buffer16_bit_access == vk::TRUE,
         storage16: storage16.storage_buffer16_bit_access == vk::TRUE,
         int8: f16i8.shader_int8 == vk::TRUE,
         int16: base.shader_int16 == vk::TRUE,
@@ -566,13 +568,9 @@ impl VkDevice {
     /// reading it from a shader costs an order of magnitude.
     pub fn alloc(&self, size: usize) -> Option<GpuBuffer> {
         let size = size.max(4);
-        if let Some(b) = self
-            .reuse
-            .borrow_mut()
-            .get_mut(&size)
-            .and_then(|v| v.pop())
-        {
-            self.reuse_bytes.set(self.reuse_bytes.get().saturating_sub(size));
+        if let Some(b) = self.reuse.borrow_mut().get_mut(&size).and_then(|v| v.pop()) {
+            self.reuse_bytes
+                .set(self.reuse_bytes.get().saturating_sub(size));
             return Some(b);
         }
         let small = size <= (1 << 20);
@@ -623,16 +621,22 @@ impl VkDevice {
         if crate::runtime::ops_vk::trace_on() {
             eprintln!(
                 "[vk] alloc {size} bytes -> memory type {ty} ({}{})",
-                if flags.contains(F::DEVICE_LOCAL) { "device-local" } else { "host" },
+                if flags.contains(F::DEVICE_LOCAL) {
+                    "device-local"
+                } else {
+                    "host"
+                },
                 if host_visible { ", mapped" } else { "" }
             );
         }
         let ptr = if host_visible {
-            Some(unsafe {
-                self.device
-                    .map_memory(mem, 0, req.size, vk::MemoryMapFlags::empty())
-            }
-            .ok()? as *mut u8)
+            Some(
+                unsafe {
+                    self.device
+                        .map_memory(mem, 0, req.size, vk::MemoryMapFlags::empty())
+                }
+                .ok()? as *mut u8,
+            )
         } else {
             None
         };
@@ -691,10 +695,8 @@ impl VkDevice {
     /// Build a compute pipeline for `spv` with `bindings` storage buffers.
     pub fn pipeline(&self, spv: &[u32], bindings: u32) -> Result<GpuPipeline, String> {
         let shader = unsafe {
-            self.device.create_shader_module(
-                &vk::ShaderModuleCreateInfo::default().code(spv),
-                None,
-            )
+            self.device
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spv), None)
         }
         .map_err(|e| format!("vkCreateShaderModule: {e}"))?;
         let bindings_v: Vec<vk::DescriptorSetLayoutBinding> = (0..bindings)
@@ -727,8 +729,7 @@ impl VkDevice {
             Ok(l) => l,
             Err(e) => {
                 unsafe {
-                    self.device
-                        .destroy_descriptor_set_layout(set_layout, None);
+                    self.device.destroy_descriptor_set_layout(set_layout, None);
                     self.device.destroy_shader_module(shader, None);
                 }
                 return Err(format!("vkCreatePipelineLayout: {e}"));
@@ -749,8 +750,7 @@ impl VkDevice {
             Err((_, e)) => {
                 unsafe {
                     self.device.destroy_pipeline_layout(layout, None);
-                    self.device
-                        .destroy_descriptor_set_layout(set_layout, None);
+                    self.device.destroy_descriptor_set_layout(set_layout, None);
                     self.device.destroy_shader_module(shader, None);
                 }
                 return Err(format!("vkCreateComputePipelines: {e}"));
@@ -770,7 +770,8 @@ impl VkDevice {
         unsafe {
             self.device.destroy_pipeline(p.pipeline, None);
             self.device.destroy_pipeline_layout(p.layout, None);
-            self.device.destroy_descriptor_set_layout(p.set_layout, None);
+            self.device
+                .destroy_descriptor_set_layout(p.set_layout, None);
             self.device.destroy_shader_module(p.shader, None);
         }
     }
@@ -781,10 +782,7 @@ impl VkDevice {
     /// training loop does not allocate one per upload/readback.
     pub fn staging(&self, size: usize) -> std::cell::RefMut<'_, Option<GpuBuffer>> {
         let mut slot = self.staging.borrow_mut();
-        let need = size
-            .max(1 << 16)
-            .next_power_of_two()
-            .min(1 << 30);
+        let need = size.max(1 << 16).next_power_of_two().min(1 << 30);
         let grow = match slot.as_ref() {
             Some(b) => b.size < need,
             None => true,
@@ -821,10 +819,7 @@ impl VkDevice {
         // Plain system memory: the driver's DMA path to it is much faster than
         // reading back from the (small) BAR window.
         let ty = self
-            .memory_type(
-                req.memory_type_bits,
-                F::HOST_VISIBLE | F::HOST_COHERENT,
-            )
+            .memory_type(req.memory_type_bits, F::HOST_VISIBLE | F::HOST_COHERENT)
             .expect("TGERR: VK: no host-visible memory type for staging");
         let mem = unsafe {
             self.device.allocate_memory(
@@ -1030,9 +1025,7 @@ impl VkDevice {
     ) -> Result<(), String> {
         let slot0 = self.slot.get();
         let idx0 = self.batch.get();
-        let open = self.recording.get()
-            && idx0 < BATCH
-            && slot0 * BATCH + idx0 < sets.len();
+        let open = self.recording.get() && idx0 < BATCH && slot0 * BATCH + idx0 < sets.len();
         if !open {
             self.flush()?;
         }
@@ -1083,9 +1076,15 @@ impl VkDevice {
             // recorded yet); later ones only need the compute->compute edge,
             // which avoids flushing every cache mid-batch.
             let (src_stage, src_access) = if idx == 0 {
-                (vk::PipelineStageFlags::ALL_COMMANDS, vk::AccessFlags::MEMORY_WRITE)
+                (
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                    vk::AccessFlags::MEMORY_WRITE,
+                )
             } else {
-                (vk::PipelineStageFlags::COMPUTE_SHADER, vk::AccessFlags::SHADER_WRITE)
+                (
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::AccessFlags::SHADER_WRITE,
+                )
             };
             let barriers = [vk::MemoryBarrier::default()
                 .src_access_mask(src_access)
@@ -1171,17 +1170,41 @@ pub fn loader_present() -> bool {
 /// device can compile and create a pipeline. This catches drivers that
 /// enumerate but cannot execute anything (a broken ICD, a headless VM, ...).
 pub const PROBE_SPV: &[u32] = &[
-    0x0723_0203, 0x0001_0000, 0, 17, 0, // header: magic, version, gen, bound, schema
-    (2 << 16) | 17, 1,           // OpCapability Shader
-    (3 << 16) | 14, 0, 1,        // OpMemoryModel Logical GLSL450
-    (5 << 16) | 15, 5, 2, 0x6e69_616d, 0x0000_0000, // OpEntryPoint GLCompute %2 "main"
-    (6 << 16) | 16, 2, 17, 1, 1, 1, // OpExecutionMode %2 LocalSize 1 1 1
-    (2 << 16) | 19, 3,           // OpTypeVoid %3
-    (3 << 16) | 33, 4, 3,        // OpTypeFunction %4 -> %3
-    (5 << 16) | 54, 3, 2, 0, 4,  // OpFunction %3 %2 None %4
-    (2 << 16) | 248, 5,          // OpLabel %5
-    (1 << 16) | 253,             // OpReturn
-    (1 << 16) | 56,              // OpFunctionEnd
+    0x0723_0203,
+    0x0001_0000,
+    0,
+    17,
+    0, // header: magic, version, gen, bound, schema
+    (2 << 16) | 17,
+    1, // OpCapability Shader
+    (3 << 16) | 14,
+    0,
+    1, // OpMemoryModel Logical GLSL450
+    (5 << 16) | 15,
+    5,
+    2,
+    0x6e69_616d,
+    0x0000_0000, // OpEntryPoint GLCompute %2 "main"
+    (6 << 16) | 16,
+    2,
+    17,
+    1,
+    1,
+    1, // OpExecutionMode %2 LocalSize 1 1 1
+    (2 << 16) | 19,
+    3, // OpTypeVoid %3
+    (3 << 16) | 33,
+    4,
+    3, // OpTypeFunction %4 -> %3
+    (5 << 16) | 54,
+    3,
+    2,
+    0,
+    4, // OpFunction %3 %2 None %4
+    (2 << 16) | 248,
+    5,               // OpLabel %5
+    (1 << 16) | 253, // OpReturn
+    (1 << 16) | 56,  // OpFunctionEnd
 ];
 
 /// Check that `info` can open a device and create a compute pipeline.

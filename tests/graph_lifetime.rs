@@ -55,8 +55,8 @@ fn repeated_realize_releases_the_arena() {
 fn gradients_release_the_arena() {
     let ctx = Ctx::new();
     {
-        let x = Tensor::from_slice(&ctx, &[0.5f32, -0.5, 1.5, -1.5], None, Some("INTERP"))
-            .to_param();
+        let x =
+            Tensor::from_slice(&ctx, &[0.5f32, -0.5, 1.5, -1.5], None, Some("INTERP")).to_param();
         let y = x.exp().mul(&x).sum(None, false, None);
         y.backward(std::slice::from_ref(&x), None);
         assert!(x.grad().is_some(), "backward must attach a gradient");

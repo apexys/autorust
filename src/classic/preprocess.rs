@@ -1,8 +1,8 @@
 //! Feature preprocessing.
 
 use super::{
-    float_dtype, meta_i64, put_meta, read_matrix, require_fitted, state_f64, tensor_from_f64,
-    ClassicError, Persist, Result,
+    ClassicError, Persist, Result, float_dtype, meta_i64, put_meta, read_matrix, require_fitted,
+    state_f64, tensor_from_f64,
 };
 use crate::dtype::DTypeId;
 use crate::tensor::state::State;

@@ -58,7 +58,7 @@ pub const BK: i64 = 32;
 pub const THREADS: i64 = 128;
 
 /// Entry point name.
-pub const NAME: &str = "ar_flash_tc_f32";
+pub const NAME: &str = "ar_flash_tc_f32_d64";
 
 /// The per-call options the fused kernel understands beyond the tensors.
 #[derive(Clone, Copy, Debug)]
@@ -84,15 +84,57 @@ impl Default for Options {
     }
 }
 
-/// The CUDA source, parameterised on the pipeline depth.
-pub fn src(async_pipeline: bool) -> String {
-    format!("#define AR_ASYNC {}\n{BODY}", async_pipeline as u8)
+/// The CUDA source, parameterised on the pipeline depth and head width.
+///
+/// D=128 doubles the shared K/V tile, so it always uses the synchronous
+/// staging path (33.8 KB static shared instead of 67.6 KB).
+/// Queries per block. A D=128/BQ=128 (8 warp) variant was measured neutral on
+/// the 3060 (0.295 s vs 0.255 s at n=4096), so both widths keep BQ=64: the
+/// kernel is limited by the online-softmax path, not warp occupancy.
+pub fn bq(_d: i64) -> i64 {
+    64
+}
+
+/// Threads per block (2 per query row).
+pub fn threads(d: i64) -> i64 {
+    bq(d) * 2
+}
+
+/// The CUDA source, parameterised on the pipeline depth and head width.
+pub fn src(async_pipeline: bool, d: i64) -> String {
+    let async_ok = async_pipeline && d <= 64;
+    let scale = if d == 64 {
+        0.125
+    } else {
+        1.0 / (d as f64).sqrt()
+    };
+    // D=128 halves the K/V tile so two blocks fit per SM: 16 keys x 132 floats
+    // x 2 tensors = 16.9 KB, vs 33.8 KB at 32 keys (one block).
+    let bk = if d <= 64 { 32 } else { 16 };
+    let body = BODY
+        .replace("__AR_D__", &d.to_string())
+        .replace("__AR_S__", &(d / 8).to_string())
+        .replace("__AR_BK__", &bk.to_string())
+        .replace("__AR_T__", &(bk / 8).to_string())
+        .replace("__AR_BQ__", &bq(d).to_string())
+        .replace("__AR_THREADS__", &threads(d).to_string())
+        .replace("__AR_NAME__", &name(d))
+        .replace("__AR_SCALE__", &format!("{scale:.9}"));
+    format!("#define AR_ASYNC {}\n{body}", async_ok as u8)
+}
+
+/// Entry point name for head width `d`.
+pub fn name(d: i64) -> String {
+    format!("ar_flash_tc_f32_d{d}")
 }
 
 const BODY: &str = r#"
-#define AR_D 64
-#define AR_BQ 64
-#define AR_BK 32
+#define AR_D __AR_D__
+#define AR_S __AR_S__
+#define AR_BQ __AR_BQ__
+#define AR_THREADS __AR_THREADS__
+#define AR_BK __AR_BK__
+#define AR_T __AR_T__   /* 8-key score tiles per K/V step */
 /* Row stride: 68 floats = 272 B, a multiple of 16 for cp.async alignment;
  * bank rotation 68 & 31 = 4. */
 #define AR_PAD 4
@@ -147,7 +189,7 @@ __device__ __forceinline__ void ar_copy_tile(
     float (*dk)[AR_D + AR_PAD], float (*dv)[AR_D + AR_PAD],
     const float* K, const float* V, long kvbase, int k0, int N, int tid)
 {
-    for (int i = tid; i < AR_BK * AR_CHUNKS; i += 128) {
+    for (int i = tid; i < AR_BK * AR_CHUNKS; i += AR_THREADS) {
         const int r = i / AR_CHUNKS;
         const int c = (i % AR_CHUNKS) * 4;   /* element offset, 4 floats = 16 B */
         const int gr = k0 + r;
@@ -163,9 +205,9 @@ __device__ __forceinline__ void ar_load_tile(
     float (*dk)[AR_D + AR_PAD], float (*dv)[AR_D + AR_PAD],
     const float* K, const float* V, long kvbase, int k0, int N, int tid)
 {
-    for (int i = tid; i < AR_BK * AR_D; i += 128) {
-        const int r = i >> 6;
-        const int d = i & 63;
+    for (int i = tid; i < AR_BK * AR_D; i += AR_THREADS) {
+        const int r = i / AR_D;
+        const int d = i % AR_D;
         const int gr = k0 + r;
         if (gr < N) {
             dk[r][d] = K[kvbase + (long)gr * AR_D + d];
@@ -178,7 +220,7 @@ __device__ __forceinline__ void ar_load_tile(
 }
 #endif
 
-extern "C" __global__ void __launch_bounds__(128) ar_flash_tc_f32(
+extern "C" __global__ void __launch_bounds__(AR_THREADS) __AR_NAME__(
     const float* __restrict__ Q, const float* __restrict__ K,
     const float* __restrict__ V, float* __restrict__ O,
     const float* __restrict__ M,
@@ -206,10 +248,10 @@ extern "C" __global__ void __launch_bounds__(128) ar_flash_tc_f32(
     const long kvbase = (long)kv_bh * (long)N * AR_D;
     const int kend    = causal ? min(N, qblk + AR_BQ) : N;
 
-    /* ---- Q into A fragments, one per 8-wide k step (d = 64 -> 8 steps) ---- */
-    unsigned qa[8][4];
+    /* ---- Q into A fragments, one per 8-wide k step (AR_S = D/8 steps) ---- */
+    unsigned qa[AR_S][4];
     #pragma unroll
-    for (int s = 0; s < 8; ++s) {
+    for (int s = 0; s < AR_S; ++s) {
         const int d0 = s * 8;
         const int r0 = q0 + g;
         const int r1 = q0 + g + 8;
@@ -219,16 +261,16 @@ extern "C" __global__ void __launch_bounds__(128) ar_flash_tc_f32(
         const float a3 = (r1 < N) ? Q[qbase + (long)r1 * AR_D + d0 + t2 + 1] : 0.f;
         /* 1/sqrt(64) folded into Q. It is a power of two, so applying it before
          * the TF32 rounding is exactly the same as scaling the scores after. */
-        qa[s][0] = ar_tf32(a0 * 0.125f);
-        qa[s][1] = ar_tf32(a1 * 0.125f);
-        qa[s][2] = ar_tf32(a2 * 0.125f);
-        qa[s][3] = ar_tf32(a3 * 0.125f);
+        qa[s][0] = ar_tf32(a0 * __AR_SCALE__f);
+        qa[s][1] = ar_tf32(a1 * __AR_SCALE__f);
+        qa[s][2] = ar_tf32(a2 * __AR_SCALE__f);
+        qa[s][3] = ar_tf32(a3 * __AR_SCALE__f);
     }
 
     /* ---- online-softmax state and the 16x64 output accumulator ---- */
-    float o[8][4];
+    float o[AR_S][4];
     #pragma unroll
-    for (int nt = 0; nt < 8; ++nt) {
+    for (int nt = 0; nt < AR_S; ++nt) {
         o[nt][0] = 0.f; o[nt][1] = 0.f; o[nt][2] = 0.f; o[nt][3] = 0.f;
     }
     float m0 = AR_NEG, l0 = 0.f;
@@ -260,14 +302,14 @@ extern "C" __global__ void __launch_bounds__(128) ar_flash_tc_f32(
         float (*ksb)[AR_D + AR_PAD] = ks[stage];
         float (*vsb)[AR_D + AR_PAD] = vs[stage];
 
-        /* ---- S = Q * K^T : 16 queries x 32 keys, C fragments ---- */
-        float sc[4][4];
+        /* ---- S = Q * K^T : 16 queries x AR_BK keys, C fragments ---- */
+        float sc[AR_T][4];
         #pragma unroll
-        for (int t = 0; t < 4; ++t) {
+        for (int t = 0; t < AR_T; ++t) {
             sc[t][0] = 0.f; sc[t][1] = 0.f; sc[t][2] = 0.f; sc[t][3] = 0.f;
         }
         #pragma unroll
-        for (int s = 0; s < 8; ++s) {
+        for (int s = 0; s < AR_S; ++s) {
             #pragma unroll
             for (int t = 0; t < 4; ++t) {
                 /* B[k][j] = K[t*8 + j][s*8 + k], col-major from shared. */
@@ -283,7 +325,7 @@ extern "C" __global__ void __launch_bounds__(128) ar_flash_tc_f32(
         const int row0 = q0 + g;
         const int row1 = row0 + 8;
         #pragma unroll
-        for (int t = 0; t < 4; ++t) {
+        for (int t = 0; t < AR_T; ++t) {
             const int key = k0 + t * 8 + t2;
             if (has_mask) {
                 if (key < N) {
@@ -304,7 +346,7 @@ extern "C" __global__ void __launch_bounds__(128) ar_flash_tc_f32(
         /* ---- row-wise online softmax over the 32 keys ---- */
         float mx0 = m0, mx1 = m1;
         #pragma unroll
-        for (int t = 0; t < 4; ++t) {
+        for (int t = 0; t < AR_T; ++t) {
             mx0 = fmaxf(mx0, fmaxf(sc[t][0], sc[t][1]));
             mx1 = fmaxf(mx1, fmaxf(sc[t][2], sc[t][3]));
         }
@@ -317,7 +359,7 @@ extern "C" __global__ void __launch_bounds__(128) ar_flash_tc_f32(
         const float alpha1 = expf(m1 - mx1);
         float sum0 = 0.f, sum1 = 0.f;
         #pragma unroll
-        for (int t = 0; t < 4; ++t) {
+        for (int t = 0; t < AR_T; ++t) {
             sc[t][0] = expf(sc[t][0] - mx0); sum0 += sc[t][0];
             sc[t][1] = expf(sc[t][1] - mx0); sum0 += sc[t][1];
             sc[t][2] = expf(sc[t][2] - mx1); sum1 += sc[t][2];
@@ -334,18 +376,18 @@ extern "C" __global__ void __launch_bounds__(128) ar_flash_tc_f32(
 
         /* ---- O = O * alpha + P * V ---- */
         #pragma unroll
-        for (int nt = 0; nt < 8; ++nt) {
+        for (int nt = 0; nt < AR_S; ++nt) {
             o[nt][0] *= alpha0; o[nt][1] *= alpha0;
             o[nt][2] *= alpha1; o[nt][3] *= alpha1;
         }
         #pragma unroll
-        for (int t = 0; t < 4; ++t) {       /* k step: 8 keys */
+        for (int t = 0; t < AR_T; ++t) {    /* k step: 8 keys */
             const unsigned a[4] = {
                 ar_tf32(sc[t][0]), ar_tf32(sc[t][2]),
                 ar_tf32(sc[t][1]), ar_tf32(sc[t][3]),
             };
             #pragma unroll
-            for (int nt = 0; nt < 8; ++nt) { /* n tiles: 8 of the 64 dims */
+            for (int nt = 0; nt < AR_S; ++nt) { /* n tiles: 8 of the 64 dims */
                 const unsigned b[2] = {
                     ar_tf32(vsb[t * 8 + t2 + 0][nt * 8 + g]),
                     ar_tf32(vsb[t * 8 + t2 + 1][nt * 8 + g]),
@@ -362,7 +404,7 @@ extern "C" __global__ void __launch_bounds__(128) ar_flash_tc_f32(
     const float inv0 = (l0 > 0.f) ? 1.f / l0 : 0.f;
     const float inv1 = (l1 > 0.f) ? 1.f / l1 : 0.f;
     #pragma unroll
-    for (int nt = 0; nt < 8; ++nt) {
+    for (int nt = 0; nt < AR_S; ++nt) {
         if (r0 < N) {
             O[qbase + (long)r0 * AR_D + nt * 8 + t2 + 0] = o[nt][0] * inv0;
             O[qbase + (long)r0 * AR_D + nt * 8 + t2 + 1] = o[nt][1] * inv0;
@@ -377,7 +419,7 @@ extern "C" __global__ void __launch_bounds__(128) ar_flash_tc_f32(
 
 /// Whether the shape is one the kernel implements (device aside).
 pub fn shape_supported(n: i64, d: i64) -> bool {
-    d == HEAD_DIM && n > 0
+    (d == 64 || d == 128) && n > 0
 }
 
 /// Whether this device can run the kernel: TF32 tensor cores are `sm_80+` and
@@ -423,6 +465,7 @@ pub fn run(
     b: i64,
     h: i64,
     n: i64,
+    d: i64,
 ) {
     run_ex(
         dev,
@@ -434,6 +477,7 @@ pub fn run(
         b,
         h,
         n,
+        d,
         Options {
             h_kv: h,
             ..Options::default()
@@ -453,10 +497,11 @@ pub fn run_ex(
     b: i64,
     h: i64,
     n: i64,
+    d: i64,
     opts: Options,
 ) {
-    assert!(shape_supported(n, HEAD_DIM), "flash tc: unsupported shape");
-    launch(dev, q, k, v, o, mask, b, h, n, opts, true);
+    assert!(shape_supported(n, d), "flash tc: unsupported shape");
+    launch(dev, q, k, v, o, mask, b, h, n, d, opts, true);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -470,6 +515,7 @@ fn launch(
     b: i64,
     h: i64,
     n: i64,
+    d: i64,
     opts: Options,
     wait: bool,
 ) -> Option<f64> {
@@ -481,29 +527,24 @@ fn launch(
             &dummy
         }
     };
-    let source = src(opts.async_pipeline);
-    let grid = [((n + BQ - 1) / BQ) as usize, (b * h) as usize, 1];
+    let source = src(opts.async_pipeline, d);
+    let kernel_name = name(d);
+    let bq = bq(d);
+    let grid = [((n + bq - 1) / bq) as usize, (b * h) as usize, 1];
     dev.run_host_kernel(
         &source,
-        NAME,
+        &kernel_name,
         &signature(),
         &[q.clone(), k.clone(), v.clone(), o.clone(), m.clone()],
         grid,
-        Some([THREADS as usize, 1, 1]),
-        &vals(n, h, opts),
+        Some([threads(d) as usize, 1, 1]),
+        &vals(n, h, d, opts),
         wait,
     )
 }
 
-fn vals(n: i64, h: i64, opts: Options) -> Vec<i64> {
-    vec![
-        n,
-        HEAD_DIM,
-        opts.causal as i64,
-        opts.has_mask as i64,
-        h,
-        opts.h_kv,
-    ]
+fn vals(n: i64, h: i64, d: i64, opts: Options) -> Vec<i64> {
+    vec![n, d, opts.causal as i64, opts.has_mask as i64, h, opts.h_kv]
 }
 
 fn signature() -> Vec<(i64, crate::dtype::DTypeId)> {
@@ -531,16 +572,17 @@ pub fn host_call(
     b: i64,
     h: i64,
     n: i64,
+    d: i64,
     opts: Options,
 ) -> crate::engine::session::HostCall {
     crate::engine::session::HostCall {
         device: "CUDA".into(),
-        src: src(opts.async_pipeline),
-        name: NAME.to_string(),
+        src: src(opts.async_pipeline, d),
+        name: name(d),
         signature: signature(),
         bufs,
-        global: [((n + BQ - 1) / BQ), b * h, 1],
-        local: Some([THREADS, 1, 1]),
-        vals: vals(n, h, opts),
+        global: [((n + bq(d) - 1) / bq(d)), b * h, 1],
+        local: Some([threads(d), 1, 1]),
+        vals: vals(n, h, d, opts),
     }
 }

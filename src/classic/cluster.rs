@@ -1,8 +1,9 @@
 //! k-means clustering.
 
 use super::{
-    dtype_from_debug, float_dtype, meta_f64, meta_i64, meta_str_optional, put_meta, read_matrix,
-    require_fitted, shape_i64, state_f64, tensor_from_f64, ClassicError, Persist, Result,
+    ClassicError, Persist, Result, dtype_from_debug, float_dtype, meta_f64, meta_i64,
+    meta_str_optional, put_meta, read_matrix, require_fitted, shape_i64, state_f64,
+    tensor_from_f64,
 };
 use crate::dtype::DTypeId;
 use crate::tensor::state::State;

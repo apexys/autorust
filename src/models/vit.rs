@@ -149,9 +149,11 @@ impl ViT {
         };
         let cls_tok = {
             let ctx = &mut cls_tok.ctx().borrow_mut();
-            cls_tok
-                .layernorm_ctx(ctx, -1, 1e-5)
-                .linear_ctx(ctx, &self.encoder_norm.0, Some(&self.encoder_norm.1))
+            cls_tok.layernorm_ctx(ctx, -1, 1e-5).linear_ctx(
+                ctx,
+                &self.encoder_norm.0,
+                Some(&self.encoder_norm.1),
+            )
         };
         let ctx = &mut cls_tok.ctx().borrow_mut();
         cls_tok.linear_ctx(ctx, &self.head.0, Some(&self.head.1))

@@ -56,10 +56,10 @@ fn flash_matches_sdpa_and_timing() {
     let (qv, kv, vv, outv) = (ov(&q), ov(&k), ov(&v), ov(&o));
 
     // Warm up, then time the kernel alone.
-    autorust::runtime::cuda_flash::run(&dev, &qv, &kv, &vv, &outv, b, h, n);
+    autorust::runtime::cuda_flash::run(&dev, &qv, &kv, &vv, &outv, b, h, n, d);
     let t1 = Instant::now();
     for _ in 0..5 {
-        autorust::runtime::cuda_flash::run(&dev, &qv, &kv, &vv, &outv, b, h, n);
+        autorust::runtime::cuda_flash::run(&dev, &qv, &kv, &vv, &outv, b, h, n, d);
     }
     let flash_ms = t1.elapsed().as_secs_f64() * 1e3 / 5.0;
 
@@ -111,10 +111,10 @@ fn flash_matches_sdpa_and_timing() {
         let _ = t.to_list::<f32>(&mut sess);
     }
     let (q8v, k8v, v8v, o8v) = (ov(&q8), ov(&k8), ov(&v8), ov(&o8));
-    autorust::runtime::cuda_flash::run(&dev, &q8v, &k8v, &v8v, &o8v, b8, h, n);
+    autorust::runtime::cuda_flash::run(&dev, &q8v, &k8v, &v8v, &o8v, b8, h, n, d);
     let t2 = Instant::now();
     for _ in 0..5 {
-        autorust::runtime::cuda_flash::run(&dev, &q8v, &k8v, &v8v, &o8v, b8, h, n);
+        autorust::runtime::cuda_flash::run(&dev, &q8v, &k8v, &v8v, &o8v, b8, h, n, d);
     }
     let b8_ms = t2.elapsed().as_secs_f64() * 1e3 / 5.0;
     eprintln!(

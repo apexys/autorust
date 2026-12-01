@@ -6,6 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Performance
+
+- **CUDA pinned staging, D=128 flash attention and bulk f32 readbacks
+  (2026-12-01).** Ported from a downstream vendored copy so it does not have to
+  be carried as a fork:
+  - `_copyin` stages through a reusable 64 MiB pinned buffer and DMAs
+    asynchronously for uploads above 64 KiB (pageable `cuMemcpyHtoD` runs at a
+    fraction of the PCIe rate on this class of card);
+  - the TF32 tensor-core and scalar flash kernels take the head width: `D=128`
+    uses a `BK=16` synchronous variant (`D=64` keeps `BK=32` + `cp.async`), and
+    `cuda_flash::run`/`cuda_flash_tc::run` now take `d` instead of assuming 64;
+  - `Tensor::from_slice`/`to_list` pack/unpack `f32` with one `memcpy` on
+    little-endian hosts (`AUTORUST_BULK_F32=0` disables it). Measured on a
+    256 MiB `f32` array: `from_slice` 0.85-0.89 s vs 1.73-1.79 s, `to_list`
+    neutral (dominated by the device copyout). Gates: `flash_cuda_tc` now
+    checks `D=128` against the scalar kernel and the reference.
+
 ## [0.5.0] - 2026-12-01
 
 Minor release: the fast gather/interpolation/scatter-add ops and

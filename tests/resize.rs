@@ -67,7 +67,11 @@ fn reference(input: &[f32], out: usize, mode: &str, cubic: bool, antialias: bool
             } else {
                 tap as f64 - xc
             };
-            let w = if cubic { cubic_w(d, -0.75) } else { (1.0 - d.abs()).max(0.0) };
+            let w = if cubic {
+                cubic_w(d, -0.75)
+            } else {
+                (1.0 - d.abs()).max(0.0)
+            };
             let ti = tap.clamp(0, input.len() as i64 - 1) as usize;
             acc += w * input[ti] as f64;
             wsum += w;

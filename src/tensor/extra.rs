@@ -603,7 +603,10 @@ impl Tensor {
             has_ell.push(ell);
         }
 
-        let ranks: Vec<usize> = operands.iter().map(|t| t.shape().as_slice().len()).collect();
+        let ranks: Vec<usize> = operands
+            .iter()
+            .map(|t| t.shape().as_slice().len())
+            .collect();
         let ell_ranks: Vec<usize> = (0..operands.len())
             .map(|i| {
                 if has_ell[i] {
@@ -713,7 +716,10 @@ impl Tensor {
         let mut out_seen = std::collections::HashSet::new();
         for &c in &out_labels {
             assert!(out_seen.insert(c), "einsum: repeated output label {c:?}");
-            assert!(counts.contains_key(&c), "einsum: output label {c:?} not in input");
+            assert!(
+                counts.contains_key(&c),
+                "einsum: output label {c:?} not in input"
+            );
         }
 
         // Repeated labels within one operand become diagonals.
@@ -800,7 +806,6 @@ fn dedup_diagonals(t: &Tensor, labels: &[char]) -> (Tensor, Vec<char>) {
     }
     (t, labels)
 }
-
 
 impl Tensor {
     /// `asin()` (Abramowitz–Stegun 4.4.46, matching tinygrad).

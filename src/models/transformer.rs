@@ -261,12 +261,7 @@ impl TransformerBlock {
     /// reshape/transpose so they stay plain library GEMMs, then let the fused
     /// kernel read the transposed views (a cheap copy).
     #[doc(hidden)]
-    pub fn attn_mask_with(
-        &self,
-        x: &Tensor,
-        mask: Option<&Tensor>,
-        sess: &mut Session,
-    ) -> Tensor {
+    pub fn attn_mask_with(&self, x: &Tensor, mask: Option<&Tensor>, sess: &mut Session) -> Tensor {
         let (q0, k0, v0, bs) = {
             let ctx = &mut x.ctx().borrow_mut();
             let q = x.linear_ctx(ctx, &self.query.0, Some(&self.query.1));

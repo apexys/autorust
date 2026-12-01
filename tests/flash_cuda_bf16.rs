@@ -238,7 +238,7 @@ fn bf16_timing_vs_f32_tc() {
             },
         );
     };
-    autorust::runtime::cuda_flash_tc::run(&dev, &ov(&q), &ov(&k), &ov(&v), &ov(&of), b, h, n);
+    autorust::runtime::cuda_flash_tc::run(&dev, &ov(&q), &ov(&k), &ov(&v), &ov(&of), b, h, n, d);
     run_bf16(true);
     let async_out = ob.cast(dtype::FLOAT32).to_list::<f32>(&mut sess);
     run_bf16(false);
@@ -256,7 +256,7 @@ fn bf16_timing_vs_f32_tc() {
         t.elapsed().as_secs_f64() * 1e3 / iters as f64
     };
     let tf32_ms = time(10, &|| {
-        autorust::runtime::cuda_flash_tc::run(&dev, &ov(&q), &ov(&k), &ov(&v), &ov(&of), b, h, n)
+        autorust::runtime::cuda_flash_tc::run(&dev, &ov(&q), &ov(&k), &ov(&v), &ov(&of), b, h, n, d)
     });
     let bf16_ms = time(10, &|| run_bf16(true));
     let sync_ms = time(10, &|| run_bf16(false));

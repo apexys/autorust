@@ -608,6 +608,7 @@ pub fn fused_attention_ex(
                 b,
                 h,
                 n,
+                d,
                 crate::runtime::cuda_flash_tc::Options {
                     causal: is_causal,
                     has_mask,
@@ -638,6 +639,7 @@ pub fn fused_attention_ex(
                 b,
                 h,
                 n,
+                d,
                 crate::runtime::cuda_flash::Options {
                     causal: is_causal,
                     has_mask,

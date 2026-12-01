@@ -4,9 +4,9 @@
 
 pub mod cstyle;
 pub mod expr;
+pub mod extra;
 #[cfg(feature = "backend_vk")]
 pub mod spirv;
-pub mod extra;
 pub mod tc;
 
 use crate::uop::Ops;

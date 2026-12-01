@@ -14,8 +14,8 @@
 
 use super::alu::{cdiv, floordiv, py_mod};
 use super::arg::{Arg, DeviceSpec, ParamArg};
-use super::graph::{Graph, UopId};
 pub use super::graph::ConvMeta;
+use super::graph::{Graph, UopId};
 use super::ops::{Ops, group};
 use super::sint::SVal;
 use crate::dtype::{

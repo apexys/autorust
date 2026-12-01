@@ -137,10 +137,7 @@ fn renders_softmax_and_amax() {
     let m = a.max(Some(&[1usize]), true);
     let k = {
         let mut c = ctx.borrow_mut();
-        render_roots(
-            &mut c,
-            vec![s.uop().clone(), m.uop().clone()],
-        )
+        render_roots(&mut c, vec![s.uop().clone(), m.uop().clone()])
     };
     check("softmax", k);
 }
@@ -152,7 +149,9 @@ fn renders_softmax_and_amax() {
 #[test]
 fn renders_padded_conv_reduce() {
     let ctx = Ctx::new();
-    let data: Vec<f32> = (0..4 * 8 * 8).map(|i| (i % 13) as f32 * 0.1 - 0.6).collect();
+    let data: Vec<f32> = (0..4 * 8 * 8)
+        .map(|i| (i % 13) as f32 * 0.1 - 0.6)
+        .collect();
     let wd: Vec<f32> = (0..8 * 4 * 9).map(|i| (i % 7) as f32 * 0.1 - 0.3).collect();
     let x = Tensor::from_slice(&ctx, &data, None, Some("INTERP")).reshape([1, 4, 8, 8]);
     let w = Tensor::from_slice(&ctx, &wd, None, Some("INTERP")).reshape([8, 4, 3, 3]);
@@ -169,7 +168,12 @@ fn renders_padded_conv_reduce() {
 fn renders_bool_constants() {
     let ctx = Ctx::new();
     let a = Tensor::from_slice(&ctx, &[1.0f32, -2.0, 3.0, -4.0], None, Some("INTERP"));
-    let mask = Tensor::from_slice(&ctx, &[1u8, 0, 1, 0], Some(autorust::dtype::BOOL), Some("INTERP"));
+    let mask = Tensor::from_slice(
+        &ctx,
+        &[1u8, 0, 1, 0],
+        Some(autorust::dtype::BOOL),
+        Some("INTERP"),
+    );
     let out = mask.where_(&a, a.neg());
     let k = {
         let mut c = ctx.borrow_mut();

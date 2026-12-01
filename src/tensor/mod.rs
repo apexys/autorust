@@ -44,10 +44,10 @@ pub mod optim;
 pub mod rand;
 pub mod state;
 pub use state::State;
-pub mod reduce;
-pub mod signal;
 pub(crate) mod conv_fused;
+pub mod reduce;
 pub(crate) mod reduce_fused;
+pub mod signal;
 
 use crate::dtype::ConstVal;
 
@@ -713,7 +713,7 @@ impl Tensor {
     }
 
     /// Reinterpret little-endian bytes as `[T]` (no `f64` round-trip).
-    fn decode<T: ReadDtype>(bytes: Vec<u8>) -> Vec<T> {
+    fn decode<T: ReadDtype + 'static>(bytes: Vec<u8>) -> Vec<T> {
         let isz = <T as ReadDtype>::DTYPE.itemsize();
         assert_eq!(
             bytes.len() % isz,
@@ -721,17 +721,38 @@ impl Tensor {
             "TGERR: byte length {} not a multiple of itemsize {isz}",
             bytes.len()
         );
+        // f32 reads are a reinterpretation: one memcpy instead of a
+        // per-element `from_bytes_le` loop (which dominated multi-GB `to_list`
+        // calls, e.g. a 2.3 GB decoder tensor took ~7 s of pure parsing).
+        if std::any::TypeId::of::<T>() == std::any::TypeId::of::<f32>()
+            && cfg!(target_endian = "little")
+            && crate::helpers::env::get("AUTORUST_BULK_F32")
+                .map(|v| v != "0")
+                .unwrap_or(true)
+        {
+            let n = bytes.len() / 4;
+            let mut out: Vec<T> = Vec::with_capacity(n);
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.as_mut_ptr() as *mut u8, n * 4);
+                out.set_len(n);
+            }
+            return out;
+        }
         bytes.chunks_exact(isz).map(T::from_bytes_le).collect()
     }
 
     /// Read the tensor out as `Vec<T>`: cast to `T::DTYPE` in the graph (a no-op
     /// when already that dtype), realize, and reinterpret the little-endian bytes
     /// — no `f64` round-trip. Panics if the tensor cannot be cast to `T::DTYPE`.
-    pub fn to_list<T: ReadDtype>(&self, sess: &mut Session) -> Vec<T> {
+    pub fn to_list<T: ReadDtype + 'static>(&self, sess: &mut Session) -> Vec<T> {
         self.to_list_ctx(&mut self.ctx.borrow_mut(), sess)
     }
     #[doc(hidden)]
-    pub fn to_list_ctx<T: ReadDtype>(&self, ctx: &mut UOpCtx, sess: &mut Session) -> Vec<T> {
+    pub fn to_list_ctx<T: ReadDtype + 'static>(
+        &self,
+        ctx: &mut UOpCtx,
+        sess: &mut Session,
+    ) -> Vec<T> {
         // Metal lowers f64 tensors to f32; a f64 read converts on the host
         // instead of inserting an unsupported f64 graph cast.
         if <T as ReadDtype>::DTYPE == crate::dtype::FLOAT64
@@ -763,7 +784,10 @@ impl Tensor {
     /// scheduled together, so reading them one at a time re-plans each read and
     /// can observe in-place updates from the previous schedule. All tensors must
     /// come from the same [`Ctx`]; the result has one `Vec<T>` per input.
-    pub fn to_list_many<T: ReadDtype>(tensors: &[&Tensor], sess: &mut Session) -> Vec<Vec<T>> {
+    pub fn to_list_many<T: ReadDtype + 'static>(
+        tensors: &[&Tensor],
+        sess: &mut Session,
+    ) -> Vec<Vec<T>> {
         let Some(first) = tensors.first() else {
             return Vec::new();
         };
@@ -783,21 +807,21 @@ impl Tensor {
     ///
     /// See [`Tensor::to_bytes_fresh`]: it inherits this tensor's device; realize
     /// in your own session first if the graph depends on that session's params.
-    pub fn to_list_fresh<T: ReadDtype>(&self) -> Vec<T> {
+    pub fn to_list_fresh<T: ReadDtype + 'static>(&self) -> Vec<T> {
         self.to_list_fresh_ctx(&mut self.ctx.borrow_mut())
     }
     #[doc(hidden)]
-    pub fn to_list_fresh_ctx<T: ReadDtype>(&self, ctx: &mut UOpCtx) -> Vec<T> {
+    pub fn to_list_fresh_ctx<T: ReadDtype + 'static>(&self, ctx: &mut UOpCtx) -> Vec<T> {
         let dev = self.device_ctx(ctx);
         self.to_list_ctx(ctx, &mut Session::with_device(dev))
     }
 
     /// Read a single-element tensor out as `T` (python `item()`); asserts `numel()==1`.
-    pub fn item<T: ReadDtype>(&self, sess: &mut Session) -> T {
+    pub fn item<T: ReadDtype + 'static>(&self, sess: &mut Session) -> T {
         self.item_ctx(&mut self.ctx.borrow_mut(), sess)
     }
     #[doc(hidden)]
-    pub fn item_ctx<T: ReadDtype>(&self, ctx: &mut UOpCtx, sess: &mut Session) -> T {
+    pub fn item_ctx<T: ReadDtype + 'static>(&self, ctx: &mut UOpCtx, sess: &mut Session) -> T {
         let n = self.shape_ctx(ctx).numel_int().unwrap_or(0);
         assert_eq!(
             n, 1,
@@ -810,11 +834,11 @@ impl Tensor {
     }
 
     /// [`Tensor::item`] with a throwaway [`Session`].
-    pub fn item_fresh<T: ReadDtype>(&self) -> T {
+    pub fn item_fresh<T: ReadDtype + 'static>(&self) -> T {
         self.item_fresh_ctx(&mut self.ctx.borrow_mut())
     }
     #[doc(hidden)]
-    pub fn item_fresh_ctx<T: ReadDtype>(&self, ctx: &mut UOpCtx) -> T {
+    pub fn item_fresh_ctx<T: ReadDtype + 'static>(&self, ctx: &mut UOpCtx) -> T {
         self.item_ctx(ctx, &mut Session::new())
     }
 
@@ -1145,7 +1169,7 @@ pub fn op_arg(op: Ops) -> Arg {
 
 impl Tensor {
     /// `Tensor(data=list, ...)` — host-data constructor (`&[T]`, T: SliceElem).
-    pub fn from_slice<T: creation::SliceElem>(
+    pub fn from_slice<T: creation::SliceElem + 'static>(
         ctx: impl AsCtx,
         data: &[T],
         dtype: Option<DTypeId>,
@@ -2772,12 +2796,7 @@ impl Tensor {
     }
     /// Linear resize with an explicit ONNX coordinate transformation and
     /// optional antialiasing (only affects downscaling).
-    pub fn interpolate_linear_coord(
-        &self,
-        size: &[i64],
-        coord: &str,
-        antialias: bool,
-    ) -> Tensor {
+    pub fn interpolate_linear_coord(&self, size: &[i64], coord: &str, antialias: bool) -> Tensor {
         self.interpolate_generic_ctx(
             &mut self.ctx.borrow_mut(),
             size,
@@ -2824,10 +2843,12 @@ impl Tensor {
                 radius as i64
             };
             let ntaps = (2 * support + 1) as usize;
-            let mut taps: Vec<Vec<i64>> =
-                (0..ntaps).map(|_| Vec::with_capacity(os as usize)).collect();
-            let mut weights: Vec<Vec<f32>> =
-                (0..ntaps).map(|_| Vec::with_capacity(os as usize)).collect();
+            let mut taps: Vec<Vec<i64>> = (0..ntaps)
+                .map(|_| Vec::with_capacity(os as usize))
+                .collect();
+            let mut weights: Vec<Vec<f32>> = (0..ntaps)
+                .map(|_| Vec::with_capacity(os as usize))
+                .collect();
             for i in 0..os {
                 let xc = resize_coord(coord, i as f64, in_sz, os);
                 let floor = xc.floor();
@@ -3442,8 +3463,7 @@ fn resize_coord(coord: &str, i: f64, in_sz: i64, out_sz: i64) -> f64 {
         }
         "half_pixel_symmetric" => {
             let output_dim_scaled = in_sz as f64 * scale;
-            (in_sz as f64 / 2.0) * (1.0 - (out_sz as f64 / output_dim_scaled))
-                + (i + 0.5) / scale
+            (in_sz as f64 / 2.0) * (1.0 - (out_sz as f64 / output_dim_scaled)) + (i + 0.5) / scale
                 - 0.5
         }
         "tf_half_pixel_for_nn" => (i + 0.5) / scale,

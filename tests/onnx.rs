@@ -181,16 +181,9 @@ fn compress_selects_by_a_condition() {
         None,
     )
     .reshape([3i64, 2]);
-    let cond = Tensor::from_slice(
-        m.ctx(),
-        &[true, false, true],
-        Some(dtype::BOOL),
-        None,
-    )
-    .reshape([3i64]);
-    let mut out = m
-        .run(&[("data", data), ("cond", cond)])
-        .expect("run");
+    let cond =
+        Tensor::from_slice(m.ctx(), &[true, false, true], Some(dtype::BOOL), None).reshape([3i64]);
+    let mut out = m.run(&[("data", data), ("cond", cond)]).expect("run");
     let got: Vec<f32> = out.remove("out").unwrap().to_list(m.session_mut());
     assert_eq!(got, vec![1.0, 2.0, 5.0, 6.0]);
 }
@@ -218,13 +211,8 @@ fn scatter_elements_writes_at_indices() {
         None,
     )
     .reshape([2i64, 3]);
-    let indices = Tensor::from_slice(
-        m.ctx(),
-        &[0i64, 2, 1, 0],
-        Some(dtype::INT64),
-        None,
-    )
-    .reshape([2i64, 2]);
+    let indices =
+        Tensor::from_slice(m.ctx(), &[0i64, 2, 1, 0], Some(dtype::INT64), None).reshape([2i64, 2]);
     let updates = Tensor::from_slice(
         m.ctx(),
         &[10.0f32, 20.0, 30.0, 40.0],
@@ -262,8 +250,8 @@ fn scatter_nd_writes_rows() {
         None,
     )
     .reshape([3i64, 3]);
-    let indices = Tensor::from_slice(m.ctx(), &[0i64, 2], Some(dtype::INT64), None)
-        .reshape([2i64, 1]);
+    let indices =
+        Tensor::from_slice(m.ctx(), &[0i64, 2], Some(dtype::INT64), None).reshape([2i64, 1]);
     let updates = Tensor::from_slice(
         m.ctx(),
         &[10.0f32, 11.0, 12.0, 20.0, 21.0, 22.0],
@@ -311,7 +299,9 @@ fn center_crop_pad_crops_and_pads() {
     let got: Vec<f32> = out.remove("out").unwrap().to_list(m.session_mut());
     assert_eq!(
         got,
-        vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        vec![
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0
+        ]
     );
 }
 
@@ -340,21 +330,16 @@ fn gather_nd_honours_batch_dims() {
     let mut m = OnnxModel::from_bytes(&bytes, None).expect("parse");
     let data = Tensor::from_slice(
         m.ctx(),
-        &[0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0],
+        &[
+            0.0f32, 1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
+        ],
         Some(dtype::FLOAT32),
         None,
     )
     .reshape([2i64, 3, 2]);
-    let indices = Tensor::from_slice(
-        m.ctx(),
-        &[0i64, 2, 1, 0],
-        Some(dtype::INT64),
-        None,
-    )
-    .reshape([2i64, 2, 1]);
-    let mut out = m
-        .run(&[("data", data), ("indices", indices)])
-        .expect("run");
+    let indices = Tensor::from_slice(m.ctx(), &[0i64, 2, 1, 0], Some(dtype::INT64), None)
+        .reshape([2i64, 2, 1]);
+    let mut out = m.run(&[("data", data), ("indices", indices)]).expect("run");
     let got: Vec<f32> = out.remove("out").unwrap().to_list(m.session_mut());
     assert_eq!(got, vec![0.0, 1.0, 4.0, 5.0, 12.0, 13.0, 10.0, 11.0]);
 }
@@ -362,21 +347,12 @@ fn gather_nd_honours_batch_dims() {
 #[test]
 fn nonzero_all_zero_is_empty() {
     let nodes = vec![b::node("NonZero", &["x"], &["out"], &[])];
-    let inputs = vec![b::value_info(
-        "x",
-        b::FLOAT,
-        &[Dim::Val(2), Dim::Val(3)],
-    )];
+    let inputs = vec![b::value_info("x", b::FLOAT, &[Dim::Val(2), Dim::Val(3)])];
     let outputs = vec![b::value_info("out", b::INT64, &[Dim::Val(2), Dim::Val(0)])];
     let bytes = b::model(&b::graph(&nodes, &[], &inputs, &outputs, "nz0"), 17);
     let mut m = OnnxModel::from_bytes(&bytes, None).expect("parse");
-    let x = Tensor::from_slice(
-        m.ctx(),
-        &[0.0f32; 6],
-        Some(dtype::FLOAT32),
-        None,
-    )
-    .reshape([2i64, 3]);
+    let x =
+        Tensor::from_slice(m.ctx(), &[0.0f32; 6], Some(dtype::FLOAT32), None).reshape([2i64, 3]);
     let mut out = m.run(&[("x", x)]).expect("run");
     let t = out.remove("out").unwrap();
     let sh: Vec<i64> = t
@@ -412,13 +388,8 @@ fn compress_empty_selection_is_empty() {
         None,
     )
     .reshape([3i64, 2]);
-    let cond = Tensor::from_slice(
-        m.ctx(),
-        &[false, false, false],
-        Some(dtype::BOOL),
-        None,
-    )
-    .reshape([3i64]);
+    let cond = Tensor::from_slice(m.ctx(), &[false, false, false], Some(dtype::BOOL), None)
+        .reshape([3i64]);
     let mut out = m.run(&[("data", data), ("cond", cond)]).expect("run");
     let t = out.remove("out").unwrap();
     let sh: Vec<i64> = t
@@ -454,13 +425,14 @@ fn gather_nd_empty_index_depth_broadcasts() {
         None,
     )
     .reshape([2i64, 3]);
-    let indices = Tensor::from_slice(m.ctx(), &[] as &[i64], Some(dtype::INT64), None)
-        .reshape([2i64, 0]);
-    let mut out = m
-        .run(&[("data", data), ("indices", indices)])
-        .expect("run");
+    let indices =
+        Tensor::from_slice(m.ctx(), &[] as &[i64], Some(dtype::INT64), None).reshape([2i64, 0]);
+    let mut out = m.run(&[("data", data), ("indices", indices)]).expect("run");
     let got: Vec<f32> = out.remove("out").unwrap().to_list(m.session_mut());
-    assert_eq!(got, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    assert_eq!(
+        got,
+        vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    );
 
     // batch_dims = 1 with k = 0: one whole row per (batch, prefix).
     let nodes = vec![b::node(
@@ -491,11 +463,9 @@ fn gather_nd_empty_index_depth_broadcasts() {
         None,
     )
     .reshape([2i64, 3]);
-    let indices = Tensor::from_slice(m.ctx(), &[] as &[i64], Some(dtype::INT64), None)
-        .reshape([2i64, 1, 0]);
-    let mut out = m
-        .run(&[("data", data), ("indices", indices)])
-        .expect("run");
+    let indices =
+        Tensor::from_slice(m.ctx(), &[] as &[i64], Some(dtype::INT64), None).reshape([2i64, 1, 0]);
+    let mut out = m.run(&[("data", data), ("indices", indices)]).expect("run");
     let got: Vec<f32> = out.remove("out").unwrap().to_list(m.session_mut());
     assert_eq!(got, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
 }
@@ -544,7 +514,11 @@ fn max_unpool_places_values_at_indices() {
         ],
     )];
     let inputs = vec![
-        b::value_info("x", b::FLOAT, &[Dim::Val(1), Dim::Val(1), Dim::Val(2), Dim::Val(2)]),
+        b::value_info(
+            "x",
+            b::FLOAT,
+            &[Dim::Val(1), Dim::Val(1), Dim::Val(2), Dim::Val(2)],
+        ),
         b::value_info(
             "indices",
             b::INT64,
@@ -565,20 +539,15 @@ fn max_unpool_places_values_at_indices() {
         None,
     )
     .reshape([1i64, 1, 2, 2]);
-    let indices = Tensor::from_slice(
-        m.ctx(),
-        &[0i64, 3, 12, 15],
-        Some(dtype::INT64),
-        None,
-    )
-    .reshape([1i64, 1, 2, 2]);
-    let mut out = m
-        .run(&[("x", x), ("indices", indices)])
-        .expect("run");
+    let indices = Tensor::from_slice(m.ctx(), &[0i64, 3, 12, 15], Some(dtype::INT64), None)
+        .reshape([1i64, 1, 2, 2]);
+    let mut out = m.run(&[("x", x), ("indices", indices)]).expect("run");
     let got: Vec<f32> = out.remove("out").unwrap().to_list(m.session_mut());
     assert_eq!(
         got,
-        vec![1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 4.0]
+        vec![
+            1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 4.0
+        ]
     );
 }
 
@@ -679,8 +648,8 @@ fn conv_transpose_per_dimension_strides_dilation_and_padding() {
     close(
         &got,
         &[
-            1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 5.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0,
-            4.0, 0.0,
+            1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 5.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 4.0,
+            0.0,
         ],
         1e-6,
     );
@@ -712,11 +681,7 @@ fn conv_transpose_per_dimension_with_pads() {
     let bytes = b::model(&b::graph(&nodes, &[w], &inputs, &outputs, "convtp"), 13);
     let got = f32_model(
         &bytes,
-        &[(
-            "x",
-            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
-            vec![1, 1, 2, 3],
-        )],
+        &[("x", vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], vec![1, 1, 2, 3])],
         "out",
     );
     let expected = [
@@ -974,7 +939,10 @@ fn resize_cubic_half_pixel() {
         b::FLOAT,
         &[Dim::Val(1), Dim::Val(1), Dim::Val(4), Dim::Val(4)],
     )];
-    let bytes = b::model(&b::graph(&nodes, &[sizes], &inputs, &outputs, "resize_cubic"), 13);
+    let bytes = b::model(
+        &b::graph(&nodes, &[sizes], &inputs, &outputs, "resize_cubic"),
+        13,
+    );
 
     let got = f32_model(
         &bytes,
@@ -1042,12 +1010,16 @@ fn embed_layer_normalization_matches_manual() {
     )];
     let bytes = b::model(&b::graph(&nodes, &[], &inputs, &outputs, "eln"), 13);
     let mut m = OnnxModel::from_bytes(&bytes, None).expect("parse");
-    let ids = Tensor::from_slice(m.ctx(), &[0i64], Some(dtype::INT64), None)
-        .reshape([1i64, 1]);
-    let word = Tensor::from_slice(m.ctx(), &[1.0f32, 2.0, 3.0, 4.0], Some(dtype::FLOAT32), None)
-        .reshape([2i64, 2]);
-    let pos = Tensor::from_slice(m.ctx(), &[0.0f32, 0.0], Some(dtype::FLOAT32), None)
-        .reshape([1i64, 2]);
+    let ids = Tensor::from_slice(m.ctx(), &[0i64], Some(dtype::INT64), None).reshape([1i64, 1]);
+    let word = Tensor::from_slice(
+        m.ctx(),
+        &[1.0f32, 2.0, 3.0, 4.0],
+        Some(dtype::FLOAT32),
+        None,
+    )
+    .reshape([2i64, 2]);
+    let pos =
+        Tensor::from_slice(m.ctx(), &[0.0f32, 0.0], Some(dtype::FLOAT32), None).reshape([1i64, 2]);
     let gamma = Tensor::from_slice(m.ctx(), &[1.0f32, 1.0], Some(dtype::FLOAT32), None);
     let beta = Tensor::from_slice(m.ctx(), &[0.0f32, 0.0], Some(dtype::FLOAT32), None);
     let mut out = m
@@ -1099,12 +1071,11 @@ fn rotary_embedding_identity() {
         None,
     )
     .reshape([1i64, 1, 2, 4]);
-    let cos = Tensor::from_slice(m.ctx(), &[1.0f32; 4], Some(dtype::FLOAT32), None)
-        .reshape([2i64, 2]);
-    let sin = Tensor::from_slice(m.ctx(), &[0.0f32; 4], Some(dtype::FLOAT32), None)
-        .reshape([2i64, 2]);
-    let pos = Tensor::from_slice(m.ctx(), &[0i64, 1], Some(dtype::INT64), None)
-        .reshape([1i64, 2]);
+    let cos =
+        Tensor::from_slice(m.ctx(), &[1.0f32; 4], Some(dtype::FLOAT32), None).reshape([2i64, 2]);
+    let sin =
+        Tensor::from_slice(m.ctx(), &[0.0f32; 4], Some(dtype::FLOAT32), None).reshape([2i64, 2]);
+    let pos = Tensor::from_slice(m.ctx(), &[0i64, 1], Some(dtype::INT64), None).reshape([1i64, 2]);
     let mut out = m
         .run(&[("x", x), ("cos", cos), ("sin", sin), ("pos", pos)])
         .expect("run");
@@ -1194,33 +1165,44 @@ fn tensor_scatter_kv_cache_linear_and_circular() {
         &[Attr::Str("mode", "linear")],
     )];
     let inputs = vec![
-        b::value_info("past", b::FLOAT, &[Dim::Val(2), Dim::Val(1), Dim::Val(4), Dim::Val(5)]),
-        b::value_info("update", b::FLOAT, &[Dim::Val(2), Dim::Val(1), Dim::Val(1), Dim::Val(5)]),
+        b::value_info(
+            "past",
+            b::FLOAT,
+            &[Dim::Val(2), Dim::Val(1), Dim::Val(4), Dim::Val(5)],
+        ),
+        b::value_info(
+            "update",
+            b::FLOAT,
+            &[Dim::Val(2), Dim::Val(1), Dim::Val(1), Dim::Val(5)],
+        ),
         b::value_info("write", b::INT64, &[Dim::Val(2)]),
     ];
-    let outputs = vec![b::value_info("out", b::FLOAT, &[Dim::Val(2), Dim::Val(1), Dim::Val(4), Dim::Val(5)])];
+    let outputs = vec![b::value_info(
+        "out",
+        b::FLOAT,
+        &[Dim::Val(2), Dim::Val(1), Dim::Val(4), Dim::Val(5)],
+    )];
     let bytes = b::model(&b::graph(&nodes, &[], &inputs, &outputs, "ts"), 24);
     let mut m = OnnxModel::from_bytes(&bytes, None).expect("parse");
     let past_data = [
-        1.0f32, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 8.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 4.0,
-        3.0, 2.0, 1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 8.0, 9.0, 8.0, 7.0, 6.0,
-        5.0, 4.0, 4.0, 3.0, 2.0, 1.0, 0.0,
+        1.0f32, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 8.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 4.0, 3.0,
+        2.0, 1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 8.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0,
+        4.0, 3.0, 2.0, 1.0, 0.0,
     ];
     let upd_data = [5.0f32, 5.0, 5.0, 5.0, 5.0, 1.0, 1.0, 1.0, 1.0, 1.0];
     let past = Tensor::from_slice(m.ctx(), &past_data, Some(dtype::FLOAT32), None)
         .reshape([2i64, 1, 4, 5]);
-    let update = Tensor::from_slice(m.ctx(), &upd_data, Some(dtype::FLOAT32), None)
-        .reshape([2i64, 1, 1, 5]);
-    let write = Tensor::from_slice(m.ctx(), &[1i64, 2], Some(dtype::INT64), None)
-        .reshape([2i64]);
+    let update =
+        Tensor::from_slice(m.ctx(), &upd_data, Some(dtype::FLOAT32), None).reshape([2i64, 1, 1, 5]);
+    let write = Tensor::from_slice(m.ctx(), &[1i64, 2], Some(dtype::INT64), None).reshape([2i64]);
     let mut out = m
         .run(&[("past", past), ("update", update), ("write", write)])
         .expect("run");
     let got: Vec<f32> = out.remove("out").unwrap().to_list(m.session_mut());
     let expected = [
-        1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 8.0, 7.0, 6.0, 5.0, 4.0, 4.0, 3.0,
-        2.0, 1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 8.0, 9.0, 1.0, 1.0, 1.0, 1.0,
-        1.0, 4.0, 3.0, 2.0, 1.0, 0.0,
+        1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 8.0, 7.0, 6.0, 5.0, 4.0, 4.0, 3.0, 2.0,
+        1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 8.0, 9.0, 1.0, 1.0, 1.0, 1.0, 1.0, 4.0,
+        3.0, 2.0, 1.0, 0.0,
     ];
     close(&got, &expected, 1e-6);
 
@@ -1232,19 +1214,30 @@ fn tensor_scatter_kv_cache_linear_and_circular() {
         &[Attr::Str("mode", "circular")],
     )];
     let inputs = vec![
-        b::value_info("past", b::FLOAT, &[Dim::Val(1), Dim::Val(1), Dim::Val(3), Dim::Val(1)]),
-        b::value_info("update", b::FLOAT, &[Dim::Val(1), Dim::Val(1), Dim::Val(2), Dim::Val(1)]),
+        b::value_info(
+            "past",
+            b::FLOAT,
+            &[Dim::Val(1), Dim::Val(1), Dim::Val(3), Dim::Val(1)],
+        ),
+        b::value_info(
+            "update",
+            b::FLOAT,
+            &[Dim::Val(1), Dim::Val(1), Dim::Val(2), Dim::Val(1)],
+        ),
         b::value_info("write", b::INT64, &[Dim::Val(1)]),
     ];
-    let outputs = vec![b::value_info("out", b::FLOAT, &[Dim::Val(1), Dim::Val(1), Dim::Val(3), Dim::Val(1)])];
+    let outputs = vec![b::value_info(
+        "out",
+        b::FLOAT,
+        &[Dim::Val(1), Dim::Val(1), Dim::Val(3), Dim::Val(1)],
+    )];
     let bytes = b::model(&b::graph(&nodes, &[], &inputs, &outputs, "tsc"), 24);
     let mut m = OnnxModel::from_bytes(&bytes, None).expect("parse");
     let past = Tensor::from_slice(m.ctx(), &[1.0f32, 2.0, 3.0], Some(dtype::FLOAT32), None)
         .reshape([1i64, 1, 3, 1]);
     let update = Tensor::from_slice(m.ctx(), &[7.0f32, 8.0], Some(dtype::FLOAT32), None)
         .reshape([1i64, 1, 2, 1]);
-    let write = Tensor::from_slice(m.ctx(), &[2i64], Some(dtype::INT64), None)
-        .reshape([1i64]);
+    let write = Tensor::from_slice(m.ctx(), &[2i64], Some(dtype::INT64), None).reshape([1i64]);
     let mut out = m
         .run(&[("past", past), ("update", update), ("write", write)])
         .expect("run");
@@ -1261,16 +1254,30 @@ fn tensor_scatter_axis_one() {
         &[Attr::Int("axis", 1), Attr::Str("mode", "linear")],
     )];
     let inputs = vec![
-        b::value_info("past", b::FLOAT, &[Dim::Val(2), Dim::Val(3), Dim::Val(1), Dim::Val(2)]),
-        b::value_info("update", b::FLOAT, &[Dim::Val(2), Dim::Val(2), Dim::Val(1), Dim::Val(2)]),
+        b::value_info(
+            "past",
+            b::FLOAT,
+            &[Dim::Val(2), Dim::Val(3), Dim::Val(1), Dim::Val(2)],
+        ),
+        b::value_info(
+            "update",
+            b::FLOAT,
+            &[Dim::Val(2), Dim::Val(2), Dim::Val(1), Dim::Val(2)],
+        ),
         b::value_info("write", b::INT64, &[Dim::Val(2)]),
     ];
-    let outputs = vec![b::value_info("out", b::FLOAT, &[Dim::Val(2), Dim::Val(3), Dim::Val(1), Dim::Val(2)])];
+    let outputs = vec![b::value_info(
+        "out",
+        b::FLOAT,
+        &[Dim::Val(2), Dim::Val(3), Dim::Val(1), Dim::Val(2)],
+    )];
     let bytes = b::model(&b::graph(&nodes, &[], &inputs, &outputs, "ts1"), 24);
     let mut m = OnnxModel::from_bytes(&bytes, None).expect("parse");
     let past = Tensor::from_slice(
         m.ctx(),
-        &[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0],
+        &[
+            1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0,
+        ],
         Some(dtype::FLOAT32),
         None,
     )
@@ -1282,8 +1289,7 @@ fn tensor_scatter_axis_one() {
         None,
     )
     .reshape([2i64, 2, 1, 2]);
-    let write = Tensor::from_slice(m.ctx(), &[1i64, 0], Some(dtype::INT64), None)
-        .reshape([2i64]);
+    let write = Tensor::from_slice(m.ctx(), &[1i64, 0], Some(dtype::INT64), None).reshape([2i64]);
     let mut out = m
         .run(&[("past", past), ("update", update), ("write", write)])
         .expect("run");
@@ -1325,11 +1331,7 @@ fn resize_asymmetric_linear() {
         &[("x", vec![0.0, 1.0, 2.0, 3.0], vec![1, 1, 1, 4])],
         "out",
     );
-    close(
-        &got,
-        &[0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.0],
-        1e-5,
-    );
+    close(&got, &[0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.0], 1e-5);
 }
 
 #[test]
@@ -1358,7 +1360,11 @@ fn resize_antialias_linear() {
     let bytes = b::model(&b::graph(&nodes, &[sizes], &inputs, &outputs, "resize"), 13);
     let got = f32_model(
         &bytes,
-        &[("x", vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], vec![1, 1, 1, 8])],
+        &[(
+            "x",
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            vec![1, 1, 1, 8],
+        )],
         "out",
     );
     close(&got, &[1.625, 3.5, 5.5, 7.375], 1e-5);
@@ -1417,11 +1423,8 @@ fn negative_log_likelihood_loss_matches_manual() {
         None,
     )
     .reshape([2i64, 3]);
-    let labels = Tensor::from_slice(m.ctx(), &[0i64, 1], Some(dtype::INT64), None)
-        .reshape([2i64]);
-    let mut out = m
-        .run(&[("x", x), ("labels", labels)])
-        .expect("run");
+    let labels = Tensor::from_slice(m.ctx(), &[0i64, 1], Some(dtype::INT64), None).reshape([2i64]);
+    let mut out = m.run(&[("x", x), ("labels", labels)]).expect("run");
     let got: Vec<f32> = out.remove("out").unwrap().to_list(m.session_mut());
     close(&got, &[2.0, 4.5], 1e-6);
 
@@ -1430,10 +1433,7 @@ fn negative_log_likelihood_loss_matches_manual() {
         "NegativeLogLikelihoodLoss",
         &["x", "labels"],
         &["out"],
-        &[
-            Attr::Str("reduction", "mean"),
-            Attr::Int("ignore_index", 1),
-        ],
+        &[Attr::Str("reduction", "mean"), Attr::Int("ignore_index", 1)],
     )];
     let outputs = vec![b::value_info("out", b::FLOAT, &[])];
     let bytes = b::model(&b::graph(&nodes, &[], &inputs, &outputs, "nll_mean"), 13);
@@ -1445,11 +1445,8 @@ fn negative_log_likelihood_loss_matches_manual() {
         None,
     )
     .reshape([2i64, 3]);
-    let labels = Tensor::from_slice(m.ctx(), &[0i64, 1], Some(dtype::INT64), None)
-        .reshape([2i64]);
-    let mut out = m
-        .run(&[("x", x), ("labels", labels)])
-        .expect("run");
+    let labels = Tensor::from_slice(m.ctx(), &[0i64, 1], Some(dtype::INT64), None).reshape([2i64]);
+    let mut out = m.run(&[("x", x), ("labels", labels)]).expect("run");
     let got: Vec<f32> = out.remove("out").unwrap().to_list(m.session_mut());
     close(&got, &[1.0], 1e-6);
 }
@@ -1472,10 +1469,9 @@ fn softmax_cross_entropy_loss_and_log_prob() {
     ];
     let bytes = b::model(&b::graph(&nodes, &[], &inputs, &outputs, "sce"), 13);
     let mut m = OnnxModel::from_bytes(&bytes, None).expect("parse");
-    let scores = Tensor::from_slice(m.ctx(), &[0.0f32; 6], Some(dtype::FLOAT32), None)
-        .reshape([2i64, 3]);
-    let labels = Tensor::from_slice(m.ctx(), &[0i64, 1], Some(dtype::INT64), None)
-        .reshape([2i64]);
+    let scores =
+        Tensor::from_slice(m.ctx(), &[0.0f32; 6], Some(dtype::FLOAT32), None).reshape([2i64, 3]);
+    let labels = Tensor::from_slice(m.ctx(), &[0i64, 1], Some(dtype::INT64), None).reshape([2i64]);
     let mut out = m
         .run(&[("scores", scores), ("labels", labels)])
         .expect("run");
@@ -1938,7 +1934,9 @@ fn shape_derived_reshape_replays_across_signatures() {
 
     let x2 = Tensor::from_slice(
         m.ctx(),
-        &[10.0f32, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0],
+        &[
+            10.0f32, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0,
+        ],
         Some(dtype::FLOAT32),
         None,
     )

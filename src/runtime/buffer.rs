@@ -311,7 +311,6 @@ pub struct BufTable {
     device: Option<String>,
 }
 
-/// A non-owning `Buffer` handle (base + window metadata).
 #[derive(Clone)]
 struct WeakBuffer {
     base: Weak<BufferBase>,

@@ -13,12 +13,26 @@ fn have_vk() -> bool {
 }
 
 /// Evaluate `f` on `dev` and on INTERP, returning both host vectors.
-fn both(ctx: &Ctx, dev: Option<&str>, f: impl Fn(&Ctx, Option<&str>) -> Tensor) -> (Vec<f64>, Vec<f64>) {
+fn both(
+    ctx: &Ctx,
+    dev: Option<&str>,
+    f: impl Fn(&Ctx, Option<&str>) -> Tensor,
+) -> (Vec<f64>, Vec<f64>) {
     let mut cache = ProgCache::default();
     let t = f(ctx, dev);
-    let got = tensor_values(&mut ctx.raw(), t.uop(), &mut BufTable::default(), &mut cache);
+    let got = tensor_values(
+        &mut ctx.raw(),
+        t.uop(),
+        &mut BufTable::default(),
+        &mut cache,
+    );
     let r = f(ctx, None);
-    let want = tensor_values(&mut ctx.raw(), r.uop(), &mut BufTable::default(), &mut cache);
+    let want = tensor_values(
+        &mut ctx.raw(),
+        r.uop(),
+        &mut BufTable::default(),
+        &mut cache,
+    );
     (got, want)
 }
 
@@ -26,10 +40,7 @@ fn check(name: &str, got: &[f64], want: &[f64]) {
     assert_eq!(got.len(), want.len(), "{name}: length");
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         let tol = 1e-4 * w.abs().max(1.0);
-        assert!(
-            (g - w).abs() <= tol,
-            "{name}[{i}]: VK {g} vs INTERP {w}"
-        );
+        assert!((g - w).abs() <= tol, "{name}[{i}]: VK {g} vs INTERP {w}");
     }
 }
 
@@ -57,26 +68,24 @@ fn vk_matches_interp_elementwise() {
         ("log2", |c, d| fx(c, d).add(10.0).log2()),
         ("recip", |c, d| fx(c, d).reciprocal()),
         ("neg", |c, d| fx(c, d).neg()),
-        ("cmp_where", |c, d| fx(c, d).lt(0.0).where_(fx(c, d), fx(c, d).neg())),
+        ("cmp_where", |c, d| {
+            fx(c, d).lt(0.0).where_(fx(c, d), fx(c, d).neg())
+        }),
         ("max", |c, d| fx(c, d).maximum(1.0)),
         ("sum", |c, d| fx(c, d).sum(None, false, None)),
         ("amax", |c, d| fx(c, d).max(None, false)),
-        (
-            "softmax",
-            |c, d| autorust::tensor::nn::softmax(&fx(c, d).reshape([2, 4]), Some(1)),
-        ),
+        ("softmax", |c, d| {
+            autorust::tensor::nn::softmax(&fx(c, d).reshape([2, 4]), Some(1))
+        }),
         ("gelu", |c, d| autorust::tensor::nn::gelu(&fx(c, d))),
-        (
-            "normalize",
-            |c, d| {
-                // (x - mean) / sqrt(var + eps) with plain tensor ops (no params,
-                // so this stays device-agnostic).
-                let x = fx(c, d).reshape([2, 4]);
-                let m = x.mean(Some(&[1usize]), true);
-                let d2 = x.sub(&m);
-                d2.mul(&d2).mean(Some(&[1usize]), true).add(1e-5).sqrt()
-            },
-        ),
+        ("normalize", |c, d| {
+            // (x - mean) / sqrt(var + eps) with plain tensor ops (no params,
+            // so this stays device-agnostic).
+            let x = fx(c, d).reshape([2, 4]);
+            let m = x.mean(Some(&[1usize]), true);
+            let d2 = x.sub(&m);
+            d2.mul(&d2).mean(Some(&[1usize]), true).add(1e-5).sqrt()
+        }),
     ];
     for (name, f) in cases {
         let (got, want) = both(&ctx, Some("VK"), f);
@@ -97,13 +106,23 @@ fn vk_matches_interp_casts() {
             let u = ctx.raw().cast(x.uop(), dt);
             Tensor::from_uop_ctx(&ctx, u)
         };
-        let got = tensor_values(&mut ctx.raw(), t.uop(), &mut BufTable::default(), &mut cache);
+        let got = tensor_values(
+            &mut ctx.raw(),
+            t.uop(),
+            &mut BufTable::default(),
+            &mut cache,
+        );
         let r = {
             let x = fx(&ctx, None);
             let u = ctx.raw().cast(x.uop(), dt);
             Tensor::from_uop_ctx(&ctx, u)
         };
-        let want = tensor_values(&mut ctx.raw(), r.uop(), &mut BufTable::default(), &mut cache);
+        let want = tensor_values(
+            &mut ctx.raw(),
+            r.uop(),
+            &mut BufTable::default(),
+            &mut cache,
+        );
         check(&format!("cast_{}", dt.attr()), &got, &want);
     }
 }
@@ -131,8 +150,9 @@ fn vk_matches_interp_f64_and_matmul() {
     check("f64_ew", &got, &want);
 
     // f32 -> f64 -> f32 round trip.
-    let (got, want) =
-        both(&ctx, Some("VK"), |c, d| fx(c, d).cast(dtype::FLOAT64).cast(dtype::FLOAT32));
+    let (got, want) = both(&ctx, Some("VK"), |c, d| {
+        fx(c, d).cast(dtype::FLOAT64).cast(dtype::FLOAT32)
+    });
     check("f64_roundtrip", &got, &want);
 
     let n = 256usize;
@@ -150,12 +170,27 @@ fn vk_matches_interp_f64_and_matmul() {
 #[test]
 fn vk_is_a_fallback_after_cl() {
     use autorust::tensor::creation::{pick_device_with_gpus, pick_device_with_metal};
-    assert_eq!(pick_device_with_gpus(false, false, true, false, true, true), "VK");
-    assert_eq!(pick_device_with_gpus(false, false, true, true, true, true), "CL");
-    assert_eq!(pick_device_with_gpus(true, false, true, true, true, true), "METAL");
-    assert_eq!(pick_device_with_gpus(false, true, true, true, true, true), "CUDA");
+    assert_eq!(
+        pick_device_with_gpus(false, false, true, false, true, true),
+        "VK"
+    );
+    assert_eq!(
+        pick_device_with_gpus(false, false, true, true, true, true),
+        "CL"
+    );
+    assert_eq!(
+        pick_device_with_gpus(true, false, true, true, true, true),
+        "METAL"
+    );
+    assert_eq!(
+        pick_device_with_gpus(false, true, true, true, true, true),
+        "CUDA"
+    );
     // The old entry point keeps its behaviour (no Vulkan candidate).
-    assert_eq!(pick_device_with_metal(false, false, false, true, false), "RUST");
+    assert_eq!(
+        pick_device_with_metal(false, false, false, true, false),
+        "RUST"
+    );
     if have_vk() {
         assert!(
             autorust::runtime::device::registered_devices()
@@ -198,11 +233,17 @@ fn vk_bf16_matmul_matches_interp() {
     }
     let ctx = Ctx::new();
     let n = 64i64;
-    let data: Vec<f32> = (0..(n * n)).map(|i| ((i % 17) as f32 - 8.0) * 0.125).collect();
+    let data: Vec<f32> = (0..(n * n))
+        .map(|i| ((i % 17) as f32 - 8.0) * 0.125)
+        .collect();
     let d2 = data.clone();
     let (got, want) = both(&ctx, Some("VK"), move |c, d| {
-        let a = Tensor::from_slice(c, &d2, None, d).reshape([n, n]).cast(dtype::BFLOAT16);
-        let b = Tensor::from_slice(c, &data, None, d).reshape([n, n]).cast(dtype::BFLOAT16);
+        let a = Tensor::from_slice(c, &d2, None, d)
+            .reshape([n, n])
+            .cast(dtype::BFLOAT16);
+        let b = Tensor::from_slice(c, &data, None, d)
+            .reshape([n, n])
+            .cast(dtype::BFLOAT16);
         a.dot(&b).cast(dtype::FLOAT32)
     });
     assert_eq!(got.len(), want.len());

@@ -16,7 +16,10 @@ fn main() {
         println!("VK: no usable Vulkan device (loader, features or probe missing)");
         return;
     }
-    println!("VK: {} device(s)", autorust::runtime::ops_vk::device_count());
+    println!(
+        "VK: {} device(s)",
+        autorust::runtime::ops_vk::device_count()
+    );
     let dev = std::env::var("DEFAULT_DEVICE").unwrap_or_else(|_| "VK".to_string());
 
     let ctx = Ctx::new();
@@ -41,7 +44,12 @@ fn main() {
     let at = autorust::tensor::Tensor::from_slice(&ctx, &a, None, Some(&dev)).reshape([n, n]);
     let bt = autorust::tensor::Tensor::from_slice(&ctx, &b, None, Some(&dev)).reshape([n, n]);
     let c = at.dot(&bt);
-    let got = tensor_values(&mut ctx.raw(), c.uop(), &mut BufTable::default(), &mut cache);
+    let got = tensor_values(
+        &mut ctx.raw(),
+        c.uop(),
+        &mut BufTable::default(),
+        &mut cache,
+    );
     let mut want = vec![0.0f32; n * n];
     for i in 0..n {
         for j in 0..n {

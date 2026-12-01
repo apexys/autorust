@@ -5,9 +5,9 @@
 //! traversal over dense numeric rows.
 
 use super::{
-    dtype_from_debug, dtype_label, float_dtype, meta_i64, meta_str_optional, put_meta, read_labels,
-    read_matrix, read_target, shape_i64, state_f64, state_i64, tensor_from_f64, tensor_from_i64,
-    ClassicError, Persist, Result,
+    ClassicError, Persist, Result, dtype_from_debug, dtype_label, float_dtype, meta_i64,
+    meta_str_optional, put_meta, read_labels, read_matrix, read_target, shape_i64, state_f64,
+    state_i64, tensor_from_f64, tensor_from_i64,
 };
 use crate::dtype::DTypeId;
 use crate::tensor::state::State;

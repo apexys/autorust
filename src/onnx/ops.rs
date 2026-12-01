@@ -18,11 +18,12 @@ fn opt(ins: &[Option<Tensor>], i: usize) -> Option<&Tensor> {
     ins.get(i).and_then(|x| x.as_ref())
 }
 
-
 fn gather_nd_0(x: &Tensor, idx: &Tensor) -> Result<Tensor> {
     let rank = idx.shape().as_slice().len();
     if rank == 0 {
-        return Err(OnnxError::Unsupported("GatherND with scalar indices".into()));
+        return Err(OnnxError::Unsupported(
+            "GatherND with scalar indices".into(),
+        ));
     }
     let k = idx.shape().as_slice()[rank - 1]
         .clone()
@@ -65,7 +66,6 @@ fn gather_nd_0(x: &Tensor, idx: &Tensor) -> Result<Tensor> {
         out
     })
 }
-
 
 /// Insert `d-1` zeros between the taps of each spatial kernel axis (dilation
 /// expansion). The resulting kernel has size `(k-1)*d+1`; pair it with a
@@ -850,15 +850,13 @@ impl OnnxModel {
                     }
                 }
                 if nnz == 0 {
-                    return one(
-                        Tensor::from_slice(
-                            &self.ctx,
-                            &[] as &[i64],
-                            Some(dtype::INT64),
-                            self.device.as_deref(),
-                        )
-                        .reshape([rank as i64, 0]),
-                    );
+                    return one(Tensor::from_slice(
+                        &self.ctx,
+                        &[] as &[i64],
+                        Some(dtype::INT64),
+                        self.device.as_deref(),
+                    )
+                    .reshape([rank as i64, 0]));
                 }
                 // `coords` is [nnz][rank]; the ONNX output is [rank][nnz].
                 let mut out = vec![0i64; rank * nnz as usize];
@@ -867,13 +865,9 @@ impl OnnxModel {
                         out[d * nnz as usize + i] = coords[i * rank + d];
                     }
                 }
-                let t = Tensor::from_slice(
-                    &self.ctx,
-                    &out,
-                    Some(dtype::INT64),
-                    self.device.as_deref(),
-                )
-                .reshape([rank as i64, nnz]);
+                let t =
+                    Tensor::from_slice(&self.ctx, &out, Some(dtype::INT64), self.device.as_deref())
+                        .reshape([rank as i64, nnz]);
                 one(t)
             }
             "Compress" => {
@@ -931,9 +925,7 @@ impl OnnxModel {
                 match node.attr_i64s("axes") {
                     Some(axes) if !axes.is_empty() => {
                         if target.len() != axes.len() {
-                            return Err(OnnxError::Shape(
-                                "CenterCropPad shape/axes length".into(),
-                            ));
+                            return Err(OnnxError::Shape("CenterCropPad shape/axes length".into()));
                         }
                         for (i, &ax) in axes.iter().enumerate() {
                             let ax = resolve_axis(data, ax);
@@ -942,9 +934,7 @@ impl OnnxModel {
                     }
                     _ => {
                         if target.len() != rank {
-                            return Err(OnnxError::Shape(
-                                "CenterCropPad shape length".into(),
-                            ));
+                            return Err(OnnxError::Shape("CenterCropPad shape length".into()));
                         }
                         tgt = target.clone();
                     }
@@ -1098,8 +1088,7 @@ impl OnnxModel {
             }
             "Einsum" => {
                 let eq = node.attr_str("equation", "");
-                let operands: Result<Vec<&Tensor>> =
-                    (0..ins.len()).map(|i| inp(ins, i)).collect();
+                let operands: Result<Vec<&Tensor>> = (0..ins.len()).map(|i| inp(ins, i)).collect();
                 one(Tensor::einsum_many(&operands?, eq))
             }
             "MaxUnpool" => {
@@ -1397,10 +1386,11 @@ impl OnnxModel {
             Tensor::from_slice(&self.ctx, &v, Some(dt), self.device.as_deref())
         } else if dtype::is_float(dt) {
             let v: Vec<f32> = vals.iter().map(|x| *x as f32).collect();
-            Tensor::from_slice(&self.ctx, &v, Some(dtype::FLOAT32), self.device.as_deref())
-                .cast(dt)
+            Tensor::from_slice(&self.ctx, &v, Some(dtype::FLOAT32), self.device.as_deref()).cast(dt)
         } else {
-            return Err(OnnxError::Unsupported(format!("host build on dtype {dt:?}")));
+            return Err(OnnxError::Unsupported(format!(
+                "host build on dtype {dt:?}"
+            )));
         };
         Ok(t.reshape(shape))
     }
@@ -1629,7 +1619,9 @@ impl OnnxModel {
         let r = xshape.len();
         let q = ishape.len();
         if q == 0 {
-            return Err(OnnxError::Unsupported("GatherND with scalar indices".into()));
+            return Err(OnnxError::Unsupported(
+                "GatherND with scalar indices".into(),
+            ));
         }
         let b = batch_dims.max(0) as usize;
         if b > q - 1 || b > r {
@@ -2048,9 +2040,9 @@ impl OnnxModel {
         rest.push(ones.unsqueeze(-1));
         let base = base.cat(&rest, -1);
         let prod: i64 = spatial.iter().product();
-        let flat = base
-            .reshape([1i64, prod, (ndim + 1) as i64])
-            .expand([n, prod, (ndim + 1) as i64]);
+        let flat =
+            base.reshape([1i64, prod, (ndim + 1) as i64])
+                .expand([n, prod, (ndim + 1) as i64]);
         let out = flat.matmul(theta.transpose(1, 2));
         let mut oshape = vec![n];
         oshape.extend_from_slice(&spatial);
@@ -2072,7 +2064,9 @@ impl OnnxModel {
             return Err(OnnxError::Unsupported("TensorScatter axis 0".into()));
         }
         if !matches!(mode, "linear" | "circular") {
-            return Err(OnnxError::Unsupported(format!("TensorScatter mode `{mode}`")));
+            return Err(OnnxError::Unsupported(format!(
+                "TensorScatter mode `{mode}`"
+            )));
         }
         if ax != rank - 2 {
             // The KV layout (-2) uses the fast one-hot/matmul graph. Other axes
@@ -2113,14 +2107,8 @@ impl OnnxModel {
             ),
         };
         let w = write.reshape([b, 1]).expand([b, pfx]).reshape([p, 1]);
-        let sidx = Tensor::arange(
-            &self.ctx,
-            0.0,
-            Some(seq as f64),
-            1.0,
-            Some(dtype::INT64),
-        )
-        .reshape([1, seq]);
+        let sidx = Tensor::arange(&self.ctx, 0.0, Some(seq as f64), 1.0, Some(dtype::INT64))
+            .reshape([1, seq]);
         let mut cidx = w.add(&sidx);
         if mode == "circular" {
             cidx = cidx.mod_(d);
@@ -2182,7 +2170,9 @@ impl OnnxModel {
             None => vec![0; b as usize],
         };
         if wv.len() != b as usize {
-            return Err(OnnxError::Shape("TensorScatter write_indices length".into()));
+            return Err(OnnxError::Shape(
+                "TensorScatter write_indices length".into(),
+            ));
         }
         let mut strides = vec![1i64; rank];
         for d in (0..rank.saturating_sub(1)).rev() {

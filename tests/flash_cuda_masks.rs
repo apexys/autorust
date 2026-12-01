@@ -175,6 +175,7 @@ fn run_kernel(
             b,
             hq,
             n,
+            d,
             autorust::runtime::cuda_flash::Options {
                 causal: opts_common.0,
                 has_mask: opts_common.1,
@@ -191,6 +192,7 @@ fn run_kernel(
             b,
             hq,
             n,
+            d,
             autorust::runtime::cuda_flash_tc::Options {
                 causal: opts_common.0,
                 has_mask: opts_common.1,
@@ -412,6 +414,7 @@ fn causal_skips_half_the_work() {
             b,
             h,
             n,
+            d,
             opts,
         );
     };
