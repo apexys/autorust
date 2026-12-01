@@ -6,6 +6,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Realized storage lives on the buffer node (2026-12-01).** tinygrad keeps
+  realized allocations in a process-global `buffers` table keyed by the buffer
+  uop; the port only stored them in the owning tensor cell and the `Session`
+  that allocated them. A graph realized from a previously realized tensor in a
+  *different* session found no alias, allocated a fresh base and silently read
+  uninitialized memory. `Node.realized_buffer` now carries the allocation (as
+  do `buffer_leaf` and immutable `Tensor(data)` buffers), and `buffer_of`
+  re-aliases it. Gates: `tests/realize_cross_session.rs`.
+- **Rangeify rebuilds keep per-node bookkeeping (2026-12-01).**
+  `stage_reduce_prologue` rebuilds the body of a staged contraction to insert
+  `INDEX(STAGE(operand))` but only carried `range_map`/`realize_map` for the
+  reduce itself. A realized interior node that was rebuilt lost its realization
+  decision, so the reduce body read the unrealized node; its index then used
+  that node's own output ranges, the reduce range disappeared from the body,
+  `reduce_unparented` dropped the reduction, and codegen emitted one store per
+  element of the reduced axis into the same address. On RAYON DINOv3/SDPA that
+  was the codegen `TGERR: attempting multiple stores`, and without JIT a
+  multi-GB runaway kernel (448 px: tens of GB RSS). The rebuilt node's range,
+  realization and `non_removable` state are now all carried forward. Gates:
+  `tests/rayon_sdpa.rs`.
+- **Cached programs keep a distinct identity (2026-12-01).** The compiled
+  program caches (`GLOBAL_PROGS` and the disk render cache) re-interned a
+  PROGRAM node with no srcs. Two kernels can share `ProgramInfo` (the name only
+  encodes the loop structure) while their rendered sources differ, so the
+  PROGRAM uops — and the `CALL(program, args)` built from them — collided and
+  one kernel silently ran the other's code. Multi-output models reading a
+  shared lazy graph hit this on the second read ("whichever output is read
+  second is wrong"); a warm disk cache showed the same across processes. Cached
+  programs now re-intern with the rendered source as a child. Gate:
+  `engine::realize::tests::cached_programs_keep_their_identity`.
+
 ## [0.4.0] - 2026-11-17
 
 ### Added

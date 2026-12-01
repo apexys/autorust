@@ -6941,3 +6941,63 @@ unaffected because it uses `to_data`/`from_arg`, which do carry every field.
 
 Gates: `tests/freeze_emit.rs` (2 tests), plus the `clusterfun` DINOv3 freeze
 build (97 emitted `HostGemm` steps, 43 kernels) as the downstream check.
+
+### 9.127 Realized storage on the buffer node; rangeify rebuild bookkeeping; cached-program identity (2026-12-01)
+
+Three defects found by implementing and benchmarking two downstream apps
+(ClusterFun's DINOv3 ViT-S/16 on RAYON, tralala's Swin/BiRefNet multi-output
+forwards). All three produced silence-wrong values or unbounded memory, never a
+clean error.
+
+**Realized buffers are process-global (tinygrad `buffers`).** `BufTable` is per
+`Session`, but tinygrad keeps realized allocations in a global dict keyed by the
+buffer uop, so a graph built from a realized tensor can be read from another
+session. The port stored the allocation only in the tensor cell and in the
+session that created it; a second session found no alias for the buffer leaf,
+allocated a fresh base and read uninitialized memory. `Node.realized_buffer`
+now carries the `Buffer`; `engine::realize::buffer_leaf` and the immutable
+`Tensor(data)` path attach it, and `runtime::buffer::buffer_of(BUFFER)`
+re-aliases it before allocating. This is what makes parameter reads in a
+throwaway session safe and fixes cross-`Ctx`/cross-`Session` reads of
+intermediates. `Buffer` got a manual `Debug` (the node field pulls it into
+`Node: Debug`). Gate: `tests/realize_cross_session.rs` (fails with a `max 12.25` mismatch
+before the change).
+
+**Rangeify rebuilds dropped their bookkeeping.** `stage_reduce_prologue`
+(indexing.rs) stages a contraction operand by rebuilding the reduce body around
+`INDEX(STAGE(operand))`. The rebuilt nodes get fresh ids, but only the reduce
+node had its `range_map`/`realize_map`/`non_removable` entries copied. When a
+*realized* interior node (the scaled QK `Mul` in SDPA) was rebuilt, the new node
+was no longer realized, so the permute above it was removed without an index and
+the reduce body kept reading the unrealized node. That node's own index uses its
+*output* ranges, so the reduce range no longer occurred in the body;
+`reduce_unparented` then legitimately removed the reduction and codegen emitted
+one store per element of the reduced axis into the same address. Observed as
+`TGERR: attempting multiple stores` from `memory_coalescing` with JIT, and as a
+runaway kernel (44 GB RSS, 250 s on one 789-token SDPA) without it. A
+`carry_node_state` helper now copies ranges, the realization decision (only
+`Some(axes)`) and the non-removable mark for every rebuilt node, in both the
+wrapper and `Mul` rebuild paths and in `stage_reduce_prologue`.
+
+**A cached PROGRAM must keep the identity of the code it compiles.** The
+PROGRAM node interns on `(op, dtype, arg = ProgramInfo, srcs)`. `ProgramInfo`
+(name = loop ranges, grid, global/out/in slots) does not identify the rendered
+source: two kernels with the same loop structure can render different code. The
+fresh compile path kept `sunk/linear/source/binary` as srcs, but the cache paths
+(`reuse_program` for `GLOBAL_PROGS`/session hits, `program_from_rendered` for
+the disk render cache, and host GEMMs) built `Program(pi)` with no srcs.
+Colliding PROGRAM uops interned the `CALL(program, args)` too, so the second
+kernel on the same buffers silently ran the first one's code. Symptom: reading
+one output of a shared lazy graph is correct, the next output is wrong (tralala
+Swin at four scales: `max_abs` 5.3/16.2/17.1 on the 2nd-4th reads, correct
+after co-realization); a warm disk render cache reproduces it across processes.
+Cached programs now re-intern with the rendered source as a child
+(`reimport_program`), which is enough to distinguish them without copying the
+compiled bytes per call (they already live in `CompiledProg::elf`). Gate:
+`engine::realize::tests::cached_programs_keep_their_identity`.
+
+Downstream checks: ClusterFun `rayon_repro` at `BATCH=8 SIZE=448 JIT=1`
+completes (3,571 MB, matching CUDA: checksum 4.6636 vs 4.6653, head within
+5e-4); `BATCH=1 SIZE=448 JIT=0` stays at 896 MB (was killed by an 8 GB cgroup /
+reached 46 GB uncapped). tralala `SwinL::forward_n(_, 4)` reads all four scales
+in any order with `max_abs` 0.0034/0.0041/0.0088/0.0056, cold or warm cache.
