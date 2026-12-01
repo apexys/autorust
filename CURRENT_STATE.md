@@ -7180,3 +7180,23 @@ expanded weighted view (`sum` over five axes) panics in
 `postrange::try_matmul_tiling` with `TGERR: local is for globals` — the matmul
 tiling heuristic applies `LOCAL` to an axis the scheduler classifies as a
 reduce axis. The synthetic case is in the bisect history, not in the suite.
+
+### 9.131 Matmul tiling must not claim a reduce axis (2026-12-01)
+
+Found while bisecting the VK conv bug: a synthetic `sum` over five axes of an
+expanded weighted view (`[1,1,1,8,8,4,3,3]` expanded to
+`[1,1,8,8,8,4,3,3]` times a broadcast `[1,1,8,1,1,4,3,3]`, reduced over
+`(oy, ox, cin, kh, kw)`) panicked in `postrange::try_matmul_tiling` with
+`TGERR: local is for globals`. `AUTORUST_MM_DEBUG=1` showed the chosen pair as
+`m=64 (Reduce)` and `n=8 (Global)`: `matmul_ranges` called any range private to
+one operand of the contracted `Mul` an output axis, and after the reduce
+permutation the operand-private ranges can be *reduce* axes. `apply_opt(Local)`
+then fails the scheduler's axis-type assert.
+
+Only `Global`/`Weak` (output) ranges are eligible for the M/N pair now; when a
+contraction has no such private axis it is rejected and the generic optimizer
+handles the kernel. Verified that real contractions still take the tiled path:
+a forced generated 256x256x256 CUDA GEMM (`AUTORUST_GEMM=0 USE_TC=0`) still
+prints `m=256 n=256` and applies `LOCAL 8/256` + `UPCAST 4`. Gate:
+`tests/reduce_multi_axis.rs` (panicked before the change; now matches a host
+f64 reference within 2e-4).

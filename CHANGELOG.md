@@ -30,6 +30,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   schedule and decode each to a host list; the multi-output companion of
   `Tensor::realize_many`. All tensors must share a `Ctx`.
 
+### Fixed
+
+- **Matmul tiling never claims a reduce axis (2026-12-01).** `matmul_ranges`
+  accepted any range private to one operand of the contracted `Mul` as the M/N
+  output axis. With a broadcast weight under a multi-axis reduce, one of those
+  private ranges can be a *reduced* range, and `apply_opt(Local)` then hit the
+  scheduler's `TGERR: local is for globals` assertion (a synthetic 5-axis
+  `sum` of an expanded weighted view reproduced it). Only `Global`/`Weak`
+  ranges now qualify; such kernels fall back to the generic optimizer. Gate:
+  `tests/reduce_multi_axis.rs` (host f64 reference; panicked before the fix).
+
 ### Changed
 
 - **Cache identity hardening (2026-12-01).** `Graph::content_key` now includes
