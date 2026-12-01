@@ -13,7 +13,8 @@ use crate::uop::range::AxisType;
 use crate::uop::sint::{SInt, SVal};
 use crate::uop::sym::{self, CtxVal, pm_mop_cleanup, r, symbolic};
 use crate::uop::upat::{
-    PatternMatcher, RuleFn, SrcPat, UPat, graph_rewrite, r_cnt, r_ctx, r_la, substitute_extra,
+    PatternMatcher, RuleFn, SrcPat, UPat, graph_rewrite, r_cnt, r_ctx, r_la, substitute,
+    substitute_extra,
 };
 
 use super::indexing::apply_movement_op;
@@ -1407,6 +1408,156 @@ fn remove_noop_afters(ctx: &mut UOpCtx, x: UopId) -> Option<UopId> {
     None
 }
 
+/// `pm_limit_bufs` (rangeify.py:353-382): split a kernel that would need more
+/// buffers than the device exposes.
+///
+/// The rule fires on a `BINARY`/`TERNARY` root whose fused kernel would read
+/// more distinct buffers than `max_bufs - 1` (the `- 1` is the output buffer).
+/// Every elementwise source that owns a device is bufferized under fresh WEAK
+/// ranges and re-indexed with its original ranges, so the consumer reads one
+/// buffer instead of the whole expression tree.
+///
+/// This replaces the port's `budget_realizations` heuristic (a leaf-buffer
+/// union with 2/3 headroom) and the up-to-three whole-rangeify retries that
+/// followed it: upstream splits exactly on the measured overflow, so one pass
+/// suffices. `max_bufs == usize::MAX` (no device limit) is a no-op, matching
+/// upstream's `DEVICE_MAX_BUFS.get(device, 0)` for unlisted devices.
+pub fn pm_limit_bufs(max_bufs: usize) -> PatternMatcher {
+    let mut ops = group::BINARY.to_vec();
+    ops.extend_from_slice(group::TERNARY);
+    PatternMatcher::new(vec![(
+        UPat::op_var(ops).named("root"),
+        r_ctx(move |ctx, st| limit_bufs(ctx, sym::sget(st, "root"), max_bufs)),
+    )])
+}
+
+fn limit_bufs(ctx: &mut UOpCtx, root: UopId, max_bufs: usize) -> Option<UopId> {
+    if max_bufs == usize::MAX || max_bufs < 2 {
+        return None;
+    }
+    // `if (device := root.device) is None: return None` — index arithmetic has
+    // no device and cannot be bufferized.
+    super::indexing::device_of(ctx, root.clone())?;
+    // Every node's set of reachable leaf buffers, producer-first. A STAGE,
+    // AFTER, PARAM or MSTACK is itself a buffer; anything else unions its srcs.
+    let order = ctx.toposort(&root);
+    let mut cache: HashMap<UopId, Vec<UopId>> = HashMap::with_capacity(order.len());
+    for u in &order {
+        let op = ctx.op_of(u);
+        // Upstream lists `{STAGE, AFTER, PARAM, MSELECT, MSTACK}`; the port also
+        // still has `BUFFER` leaves here (`pm_add_buffers` converts them to
+        // `PARAM` after this pass).
+        if matches!(
+            op,
+            Ops::Stage
+                | Ops::After
+                | Ops::Param
+                | Ops::Buffer
+                | Ops::Mselect
+                | Ops::Mstack
+        ) {
+            cache.insert(u.clone(), vec![u.clone()]);
+            continue;
+        }
+        let srcs = ctx.srcs(u).to_vec();
+        if srcs.len() == 1 {
+            let v = cache
+                .get(&srcs[0])
+                .cloned()
+                .unwrap_or_else(|| vec![srcs[0].clone()]);
+            cache.insert(u.clone(), v);
+            continue;
+        }
+        let mut set: Vec<UopId> = Vec::new();
+        for src in &srcs {
+            let leaves = cache.get(src).cloned().unwrap_or_else(|| vec![src.clone()]);
+            for b in leaves {
+                if !set.contains(&b) {
+                    set.push(b);
+                }
+            }
+        }
+        cache.insert(u.clone(), set);
+    }
+    let bufs = cache.get(&root).cloned().unwrap_or_default();
+    if bufs.len() <= max_bufs - 1 {
+        return None;
+    }
+    // Fresh axis ids continue after the largest one in this graph (upstream
+    // seeds `LimitBufsContext.range_idx` the same way).
+    let mut next_axis = order
+        .iter()
+        .filter(|u| ctx.op_of(u) == Ops::Range)
+        .map(|r| AxisType::range_axis_id(ctx, r.clone()))
+        .max()
+        .unwrap_or(-1)
+        + 1;
+    let (op, dt, _, arg, tag) = ctx.snapshot(&root);
+    let srcs = ctx.srcs(&root).to_vec();
+    let mut new_srcs = Vec::with_capacity(srcs.len());
+    for s in srcs {
+        let split = group::in_(group::ELEMENTWISE, ctx.op_of(&s))
+            && super::indexing::device_of(ctx, s.clone()).is_some();
+        if !split {
+            new_srcs.push(s);
+            continue;
+        }
+        let orig = ctx.ranges(&s).to_vec();
+        let mut end_ranges = Vec::with_capacity(orig.len());
+        for r in &orig {
+            let is_device_axis = ctx.op_of(r) == Ops::Range
+                && AxisType::range_axis_type(ctx, r.clone()) == AxisType::Device;
+            if ctx.op_of(r) == Ops::Range && !is_device_axis {
+                let (_, rdt, rsrcs, _, rtag) = ctx.snapshot(r);
+                let rarg = Arg::Seq {
+                    tuple: true,
+                    items: vec![
+                        Arg::Int(next_axis),
+                        Arg::Enum(AxisType::Weak.to_enum_val()),
+                    ],
+                };
+                next_axis += 1;
+                end_ranges.push(ctx.uop_tag(Ops::Range, Some(rdt), rsrcs, rarg, rtag));
+            } else {
+                end_ranges.push(r.clone());
+            }
+        }
+        let map: HashMap<UopId, UopId> =
+            orig.iter().cloned().zip(end_ranges.iter().cloned()).collect();
+        let sub = substitute(ctx, s.clone(), map, false, false);
+        let dev = super::indexing::device_of(ctx, sub.clone());
+        let opts = crate::uop::arg::bufferize_opts(
+            dev_to_arg(dev),
+            Some(AddrSpace::Global),
+            true,
+        );
+        let stage = ctx.uop(
+            Ops::Stage,
+            Some(ctx.dt_of(&sub)),
+            {
+                let mut ss = vec![sub];
+                ss.extend(end_ranges);
+                ss
+            },
+            Arg::Data(opts),
+        );
+        new_srcs.push(ctx.index(stage, orig));
+    }
+    Some(ctx.replace(&root, op, dt, new_srcs, arg, tag))
+}
+
+/// `dev_to_arg`: a device name as a scalar or list arg.
+fn dev_to_arg(d: Option<DeviceSpec>) -> Arg {
+    match d {
+        Some(DeviceSpec::Single(s)) => Arg::Str(s),
+        Some(DeviceSpec::Multi(v)) => Arg::Seq {
+            tuple: false,
+            items: v.into_iter().map(Arg::Str).collect(),
+        },
+        None => Arg::None,
+    }
+}
+
 /// `pm_add_buffers` (rangeify.py:445).
 pub fn pm_add_buffers() -> PatternMatcher {
     static PM: crate::uop::upat::PmSlot = crate::uop::upat::PmSlot::new();
@@ -2027,11 +2178,10 @@ fn build_split_kernels() -> PatternMatcher {
 /// `get_kernel_graph` with a buffer-limit retry.
 ///
 /// The fusion budget in `run_rangeify` is a leaf-buffer heuristic; scheduler-
-/// created stages/outputs can push the final kernel count a little over the
-/// limit. When that happens, rerun with a tighter budget (the graph is not
-/// mutated, only new UOps are interned). A single op that directly reads more
-/// buffers than the limit cannot be split here; after a few attempts the
-/// backend's own assertion reports the actionable error.
+/// `pm_limit_bufs` splits any node whose fused kernel would exceed the limit
+/// before the stores are created, so no retry loop is needed: a single op that
+/// directly reads more buffers than the limit cannot be split and is reported
+/// by the backend's own assertion.
 pub fn get_kernel_graph(ctx: &mut UOpCtx, sink: UopId, max_buffers: usize) -> UopId {
     if crate::helpers::env::get("AUTORUST_SCHED_PROF").is_some() {
         let t = std::time::Instant::now();
@@ -2048,46 +2198,9 @@ pub fn get_kernel_graph(ctx: &mut UOpCtx, sink: UopId, max_buffers: usize) -> Uo
 }
 
 fn get_kernel_graph_impl(ctx: &mut UOpCtx, sink: UopId, max_buffers: usize) -> UopId {
-    if max_buffers == usize::MAX {
-        return get_kernel_graph_once(ctx, sink, max_buffers);
-    }
-    let mut budget = max_buffers;
-    let mut out = get_kernel_graph_once(ctx, sink.clone(), budget);
-    for _ in 0..3 {
-        let used = max_kernel_buffers(ctx, &out);
-        if used <= max_buffers || budget <= 2 {
-            break;
-        }
-        let over = used - max_buffers;
-        budget = budget.saturating_sub(over.max(2));
-        out = get_kernel_graph_once(ctx, sink.clone(), budget);
-    }
-    out
-}
-
-/// The largest number of non-ALU `Ops::Param`s in any kernel SINK body.
-fn max_kernel_buffers(ctx: &mut UOpCtx, sink: &UopId) -> usize {
-    let mut max = 0usize;
-    for u in ctx.toposort(sink) {
-        if ctx.op_of(&u) != Ops::Call {
-            continue;
-        }
-        let body = ctx.srcs(&u)[0].clone();
-        if ctx.op_of(&body) != Ops::Sink {
-            continue;
-        }
-        let mut n = 0usize;
-        for v in ctx.toposort(&body) {
-            if ctx.op_of(&v) == Ops::Param
-                && let Arg::Param(p) = ctx.arg_of(&v)
-                && p.addrspace != Some(AddrSpace::Alu)
-            {
-                n += 1;
-            }
-        }
-        max = max.max(n);
-    }
-    max
+    // `pm_limit_bufs` runs inside the pipeline and splits on the measured
+    // overflow, so no whole-rangeify retry is needed (upstream has none).
+    get_kernel_graph_once(ctx, sink, max_buffers)
 }
 
 fn get_kernel_graph_once(ctx: &mut UOpCtx, sink: UopId, max_buffers: usize) -> UopId {
@@ -2136,7 +2249,6 @@ fn get_kernel_graph_once(ctx: &mut UOpCtx, sink: UopId, max_buffers: usize) -> U
         ctx,
         tsink,
         crate::helpers::env::get("TG_DEBUG_RANGEIFY").is_some(),
-        max_buffers,
     );
     lap("rng.run_rangeify", t);
 
@@ -2158,7 +2270,23 @@ fn get_kernel_graph_once(ctx: &mut UOpCtx, sink: UopId, max_buffers: usize) -> U
         .unwrap_or_else(|e| panic!("TGERR: symbolic+reduce_collapse+debuf: {e}"));
     lap("rng.cleanup", t);
 
-    // limit buffers (NV: MAX_KERNEL_BUFFERS=0 and DEVICE_MAX_BUFS has no NV entry — no-op)
+    // limit buffers (rangeify.py:600): split the elementwise sources of a node
+    // whose fused kernel would need more buffers than the device allows.
+    let tsink = if max_buffers == usize::MAX {
+        tsink
+    } else {
+        graph_rewrite(
+            ctx,
+            tsink,
+            &pm_limit_bufs(max_buffers),
+            false,
+            None,
+            false,
+            false,
+            CtxVal::None,
+        )
+        .unwrap_or_else(|e| panic!("TGERR: limit buffers: {e}"))
+    };
 
     // bufferize -> store
     let mut max_slot = -1i64;
@@ -2217,4 +2345,91 @@ fn get_kernel_graph_once(ctx: &mut UOpCtx, sink: UopId, max_buffers: usize) -> U
     .unwrap_or_else(|e| panic!("TGERR: remove indexing from call args: {e}"));
     lap("rng.no_indexing", t);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One kernel that reads `n` buffers: `out[r] = b0[r] + b1[r] + ...`.
+    fn fused_sum_of_buffers(n: i64) -> (UOpCtx, UopId) {
+        let mut ctx = UOpCtx::new();
+        let mk = |ctx: &mut UOpCtx| {
+            crate::tensor::creation::new_buffer(
+                ctx,
+                "INTERP",
+                SVal::I(4),
+                crate::dtype::FLOAT32,
+                None,
+            )
+        };
+        let bufs: Vec<UopId> = (0..n).map(|_| mk(&mut ctx)).collect();
+        let r = ctx.range(SVal::I(4), 0, AxisType::Global);
+        // `b0*1 + b1*2 + ...`: every term is an elementwise expression, which is
+        // what `pm_limit_bufs` can bufferize. Plain `INDEX` loads cannot be
+        // split (they are already a buffer read).
+        let mut expr = ctx.index(bufs[0].clone(), vec![r.clone()]);
+        for (i, b) in bufs[1..].iter().enumerate() {
+            let load = ctx.index(b.clone(), vec![r.clone()]);
+            let scale = ctx.cfloat(i as f64 + 2.0);
+            let term = ctx.mul(load, scale);
+            expr = ctx.add(expr, term);
+        }
+        let out_buf = mk(&mut ctx);
+        let dest = ctx.index(out_buf, vec![r.clone()]);
+        let st = crate::tensor::store(&mut ctx, dest, expr, None);
+        let ended = ctx.end(st, vec![r]);
+        let sink = crate::tensor::sink(&mut ctx, vec![ended]);
+        (ctx, sink)
+    }
+
+    fn non_alu_params(ctx: &mut UOpCtx, body: &UopId) -> usize {
+        let mut n = 0usize;
+        for v in ctx.toposort(body) {
+            if ctx.op_of(&v) == Ops::Param
+                && let Arg::Param(p) = ctx.arg_of(&v)
+                && p.addrspace != Some(AddrSpace::Alu)
+            {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// `pm_limit_bufs` must split a fused kernel that would read more buffers
+    /// than the device exposes, and the split kernels must respect the limit.
+    #[test]
+    fn limit_bufs_splits_an_over_budget_kernel() {
+        let (mut ctx, sink) = fused_sum_of_buffers(16);
+        let out = get_kernel_graph(&mut ctx, sink, 6);
+        let mut kernels = 0usize;
+        for u in ctx.toposort(&out) {
+            if ctx.op_of(&u) != Ops::Call {
+                continue;
+            }
+            kernels += 1;
+            let body = ctx.srcs(&u)[0].clone();
+            let n = non_alu_params(&mut ctx, &body);
+            assert!(n <= 6, "kernel reads {n} buffers, limit is 6");
+        }
+        assert!(kernels > 1, "expected a split, got {kernels} kernel(s)");
+    }
+
+    /// No limit is a no-op: one fused kernel, as before.
+    #[test]
+    fn limit_bufs_is_a_noop_without_a_limit() {
+        let (mut ctx, sink) = fused_sum_of_buffers(16);
+        let out = get_kernel_graph(&mut ctx, sink, usize::MAX);
+        let mut counts = Vec::new();
+        for u in ctx.toposort(&out) {
+            if ctx.op_of(&u) == Ops::Call {
+                let body = ctx.srcs(&u)[0].clone();
+                counts.push(non_alu_params(&mut ctx, &body));
+            }
+        }
+        assert!(
+            counts.iter().any(|&n| n > 6),
+            "without a limit the fused kernel must stay over the budget: {counts:?}"
+        );
+    }
 }

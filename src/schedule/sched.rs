@@ -399,6 +399,12 @@ pub fn create_linear_with_vars(ctx: &mut UOpCtx, big_sink: UopId) -> (UopId, Uop
 /// `max_buffers == usize::MAX` does not constrain the schedule, so non-Metal
 /// backends keep byte-for-byte the old fusion behavior.
 fn sink_max_buffers(ctx: &mut UOpCtx, sink: UopId) -> usize {
+    // `MAX_KERNEL_BUFFERS` (rangeify.py:345): an explicit override for every
+    // device. `0` disables the limit, like upstream's falsy check.
+    if let Some(v) = crate::helpers::env::get("AUTORUST_MAX_KERNEL_BUFFERS") {
+        let n: usize = v.parse().unwrap_or(usize::MAX);
+        return if n == 0 { usize::MAX } else { n };
+    }
     let mut limit = usize::MAX;
     let mut seen: Vec<String> = Vec::new();
     for u in ctx.toposort(&sink) {
