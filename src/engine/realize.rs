@@ -370,14 +370,34 @@ fn global_program_key(dev: &crate::runtime::device::Compiled, content_key: u64) 
     h.finish()
 }
 
-/// Re-intern a cached program's arena-independent artifacts in `ctx`.
-fn reuse_program(ctx: &mut UOpCtx, p: &CompiledProg) -> Rc<CompiledProg> {
-    let prg = ctx.uop(
-        Ops::Program,
+/// Re-intern a compiled program's arena-independent artifacts in `ctx`.
+///
+/// The PROGRAM node's `srcs` are part of its interning identity and therefore
+/// part of its `CALL`'s identity. Two kernels can share the same [`ProgramInfo`]
+/// (the name only encodes the loop structure, and the grid is the same), while
+/// their rendered sources differ; a PROGRAM node without srcs would intern both
+/// to the same uop, so `CALL(program, args)` would collide as well and the
+/// second kernel would silently run the first one's code. Keep the rendered
+/// source on the node (the compiled bytes already live in `CompiledProg::elf`,
+/// so they are not duplicated per call).
+fn reimport_program(ctx: &mut UOpCtx, pi: &ProgramInfo, source: &str) -> UopId {
+    let source_uop = ctx.uop(
+        Ops::Source,
         Some(crate::dtype::VOID),
         vec![],
-        p.pi.to_arg(),
+        Arg::Str(source.to_string()),
     );
+    ctx.uop(
+        Ops::Program,
+        Some(crate::dtype::VOID),
+        vec![source_uop],
+        pi.to_arg(),
+    )
+}
+
+/// Re-intern a cached program's arena-independent artifacts in `ctx`.
+fn reuse_program(ctx: &mut UOpCtx, p: &CompiledProg) -> Rc<CompiledProg> {
+    let prg = reimport_program(ctx, &p.pi, &p.source);
     Rc::new(CompiledProg {
         uop: prg,
         pi: p.pi.clone(),
@@ -533,12 +553,7 @@ fn program_from_rendered(
     let pi = entry.pi();
     let signature = entry.signature();
     let lib = dev.compiler.compile_cached(&entry.source);
-    let prg = ctx.uop(
-        Ops::Program,
-        Some(crate::dtype::VOID),
-        vec![],
-        pi.to_arg(),
-    );
+    let prg = reimport_program(ctx, &pi, &entry.source);
     let elf = Rc::new(TinyElf {
         lib,
         name: to_function_name_pub(&pi.name),
@@ -588,7 +603,13 @@ fn prepare_program(
     // still walked for its buffer slots so the executor can resolve `bufs`.
     if let Some(gemm) = crate::schedule::host_gemm::host_gemm_of(ctx, &ast) {
         let pi = program_info_from_sink(ctx, ast.clone());
-        let prg = ctx.uop(Ops::Program, Some(crate::dtype::VOID), vec![], pi.to_arg());
+        let host = gemm.to_data();
+        // Same interning caveat as `reimport_program`: two host GEMMs can share
+        // a name/grid while differing in the contraction, and the host op is not
+        // part of `ProgramInfo`. Give the node the dispatch as its source so the
+        // `CALL`s cannot collide.
+        let source = format!("host_gemm:{host:?}");
+        let prg = reimport_program(ctx, &pi, &source);
         let cp = Rc::new(CompiledProg {
             uop: prg,
             pi,
@@ -597,9 +618,9 @@ fn prepare_program(
                 name: "host_gemm".into(),
                 signature: Vec::new(),
             }),
-            source: String::new(),
+            source,
             elf_key: 0,
-            host: Some(gemm.to_data()),
+            host: Some(host),
         });
         cache.insert(key, cp.clone());
         GLOBAL_PROGS.with(|g| g.borrow_mut().insert(gkey, cp.clone()));
@@ -1497,4 +1518,62 @@ pub fn tensor_bytes(
     cache: &mut ProgCache,
 ) -> Vec<u8> {
     buffer_bytes(&realize_tensor(ctx, tensor_uop, t, cache, None).0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_pi() -> ProgramInfo {
+        ProgramInfo {
+            name: "E_4".into(),
+            global_size: vec![4, 1, 1],
+            local_size: Some(vec![4, 1, 1]),
+            vars: vec![],
+            globals: vec![0, 1],
+            outs: vec![0],
+            ins: vec![1],
+        }
+    }
+
+    /// A program re-created from a cache must keep a distinguishing PROGRAM
+    /// node. Two kernels can share `ProgramInfo` (the name only encodes the loop
+    /// structure) while their sources differ; if the PROGRAM node interned to a
+    /// single uop, the `CALL(program, args)`s would collide too and the second
+    /// kernel would silently run the first one's code. This is the regression
+    /// behind "the second output read from a shared lazy graph is wrong".
+    #[test]
+    fn cached_programs_keep_their_identity() {
+        let mut ctx = UOpCtx::new();
+        let pi = test_pi();
+        let a = reimport_program(&mut ctx, &pi, "kernel A");
+        let b = reimport_program(&mut ctx, &pi, "kernel B");
+        assert_ne!(
+            a.id(),
+            b.id(),
+            "same ProgramInfo with a different source must not intern"
+        );
+        let a2 = reimport_program(&mut ctx, &pi, "kernel A");
+        assert_eq!(a.id(), a2.id(), "the same program must intern");
+
+        let buf = crate::tensor::creation::new_buffer(
+            &mut ctx,
+            "CPU",
+            crate::uop::sint::SVal::I(4),
+            crate::dtype::FLOAT32,
+            None,
+        );
+        let call_a = ctx.uop(
+            Ops::Call,
+            Some(crate::dtype::VOID),
+            vec![a, buf.clone()],
+            Arg::None,
+        );
+        let call_b = ctx.uop(Ops::Call, Some(crate::dtype::VOID), vec![b, buf], Arg::None);
+        assert_ne!(
+            call_a.id(),
+            call_b.id(),
+            "distinct programs on the same buffer must not share a CALL"
+        );
+    }
 }
