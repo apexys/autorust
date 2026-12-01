@@ -2150,9 +2150,12 @@ fn get_kernel_graph_once(ctx: &mut UOpCtx, sink: UopId, max_buffers: usize) -> U
     // Cleanups for speed and runability, before `pm_add_buffers` creates the
     // kernel outputs (`remove_bufferize` must not run after that).
     let t = prof.then(std::time::Instant::now);
-    let pm = symbolic().add(&pm_remove_bufferize());
+    let pm = symbolic()
+        .add(&crate::codegen::simplify::pm_reduce_simplify())
+        .add(&pm_const_buffer_folding())
+        .add(&pm_remove_bufferize());
     let tsink = graph_rewrite(ctx, tsink, &pm, false, None, false, false, CtxVal::None)
-        .unwrap_or_else(|e| panic!("TGERR: symbolic+debuf: {e}"));
+        .unwrap_or_else(|e| panic!("TGERR: symbolic+reduce_collapse+debuf: {e}"));
     lap("rng.cleanup", t);
 
     // limit buffers (NV: MAX_KERNEL_BUFFERS=0 and DEVICE_MAX_BUFS has no NV entry — no-op)
@@ -2182,22 +2185,6 @@ fn get_kernel_graph_once(ctx: &mut UOpCtx, sink: UopId, max_buffers: usize) -> U
         CtxVal::Cnt(std::rc::Rc::new(std::cell::Cell::new(paramarg_start))),
     )
     .unwrap_or_else(|e| panic!("TGERR: stage to store: {e}"));
-    // Close every loop range of each kernel-root store. The STORE/END pairs
-    // created above are built from the pre-rewrite store value, so a realized
-    // interior source (a contraction staged under an elementwise epilogue) can
-    // leave loop ranges that the END never ends; `split_store` then rejects the
-    // END as "open ranges" and the kernel is never formed.
-    let tsink = graph_rewrite(
-        ctx,
-        tsink,
-        &crate::schedule::indexing::close_store_ends(),
-        false,
-        None,
-        false,
-        false,
-        CtxVal::None,
-    )
-    .unwrap_or_else(|e| panic!("TGERR: close store ends: {e}"));
     lap("rng.bufferize", t);
 
     // split into kernels
@@ -2214,15 +2201,6 @@ fn get_kernel_graph_once(ctx: &mut UOpCtx, sink: UopId, max_buffers: usize) -> U
     )
     .unwrap_or_else(|e| panic!("TGERR: split kernels: {e}"));
     lap("rng.split_kernels", t);
-
-    // Reduce/const simplification per kernel body (the symbolic ranges were
-    // already simplified before bufferize; these rules are pure and only need
-    // the kernel's slice).
-    let t = prof.then(std::time::Instant::now);
-    let pm = crate::codegen::simplify::pm_reduce_simplify().add(&pm_const_buffer_folding());
-    let tsink = graph_rewrite(ctx, tsink, &pm, false, None, false, true, CtxVal::None)
-        .unwrap_or_else(|e| panic!("TGERR: reduce_collapse: {e}"));
-    lap("rng.cleanup.post", t);
 
     // remove indexing from call args
     let t = prof.then(std::time::Instant::now);
