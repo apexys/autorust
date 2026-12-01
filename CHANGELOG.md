@@ -26,6 +26,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`StepPlan::n_linears` (2026-11-19).** Total captured LINEARS across the
   resident step plans, for JIT diagnostics.
 
+- **`Tensor::to_list_many` (2026-12-01).** Co-realize several outputs in one
+  schedule and decode each to a host list; the multi-output companion of
+  `Tensor::realize_many`. All tensors must share a `Ctx`.
+
+### Changed
+
+- **Cache identity hardening (2026-12-01).** `Graph::content_key` now includes
+  the node tag (codegen skips optimisation for tagged kernels and
+  `decomp_dtype`/`mergeable` read tags, so two ASTs differing only in a tag
+  must not share a compiled kernel); the disk render key also covers
+  `VK_NO_FMA`/`VK_NO_UNROLL`; `compile_linear` has a debug assertion that a
+  `CALL` id maps to exactly one compiled program.
+
 ### Fixed
 
 - **Realized storage lives on the buffer node (2026-12-01).** tinygrad keeps
@@ -58,6 +71,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   second is wrong"); a warm disk cache showed the same across processes. Cached
   programs now re-intern with the rendered source as a child. Gate:
   `engine::realize::tests::cached_programs_keep_their_identity`.
+
+- **Vulkan multi-axis reductions and bool masks (2026-12-01).** `conv2d` on VK
+  disagreed with CUDA by ~1e-1 while every other op was exact. The SPIR-V
+  renderer carried a promoted register element (a reduce accumulator) only in
+  the *innermost* enclosing range, so a reduce over several axes restarted from
+  zero on each outer iteration and kept only the last (channel, kernel-row)
+  contribution. Writes are now attributed to every enclosing range. The same
+  kernels also emitted integer `OpINotEqual`/`OpBitwiseAnd` on bool operands
+  (invalid SPIR-V; `spirv-val` rejects it) instead of the logical forms. Gates:
+  `tests/vk_conv.rs` (host f64 reference for pad/stride/dilation, conv3d slices
+  and a multi-axis window reduce) and
+  `tests/vk_spirv.rs::renders_padded_conv_reduce`.
+- **Autotune is bounded, verbose while running and cached (2026-12-01).**
+  `select_fastest_device()` (`DEFAULT_DEVICE=auto`) could compile for minutes
+  with no output and no limit. It now prints the candidate list before the
+  suite, enforces `AUTORUST_AUTOTUNE_DEVICE_TIMEOUT_MS` (default 60 s) and
+  `AUTORUST_AUTOTUNE_TIMEOUT_MS` (120 s total), skips a device that is still
+  compiling, and caches the measured winner on disk (keyed by the build and
+  candidate list) so later processes skip the suite. `AUTORUST_AUTOTUNE_REFRESH`
+  re-measures; `AUTORUST_AUTOTUNE=0` keeps the priority pick without measuring.
+  A CPU-only box never lists CUDA (the driver probe reports no device), and
+  `AUTORUST_AUTOTUNE_DEVICES` still restricts the candidates.
 
 ## [0.4.0] - 2026-11-17
 

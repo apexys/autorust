@@ -7093,3 +7093,81 @@ build a `len x E` one-hot reduction.
 Gates: `tests/gather_scatter.rs` now has 20 tests, including a non-power-of-two
 dynamic index, deterministic repeated runs, and a CL dynamic sorted-path check.
 `DEFAULT_DEVICE=RUST cargo test --release --test gather_scatter` passes.
+
+### 9.130 Vulkan multi-axis reductions; bounded autotune; cache identity audit (2026-12-01)
+
+**VK `conv2d` was wrong for every 3x3 conv (tralala #4).** Reproduced in
+`tests/vk_conv.rs` against a host f64 reference: `[1,4,8,8] x [8,4,3,3]`,
+stride 1, dilation 1, padding 1 (and pad 0, stride 2, dilation 2, plus the
+conv3d-as-slices pattern) disagreed by `max_rel` 1.26-1.42 while CUDA matched
+the host exactly. The failure was *not* the im2col/host-GEMM path: forcing
+`AUTORUST_IM2COL_MIN_K=0` made it pass, and materializing the expanded product
+made it pass, so the error was in the generated streaming kernel.
+
+Root cause, in the SPIR-V renderer's register promotion: `scan_buffers`
+attributed a store inside nested ranges only to the **innermost** range
+(`ranges.last()`), so `open_loop_regs` emitted the accumulator `OpPhi` only in
+the inner reduce loop. A reduce over several axes initializes the accumulator
+before the loop nest (CUDA emits `buf0[..]=0` outside all loops), so the outer
+loops must carry it too; without that, each outer iteration restarted from zero
+and only the last (channel, kernel-row) contribution survived. With
+`x = 1, w = 1` a corner output summed 2 of its 16 terms and an edge 3 of 24
+(the full model in `tests/vk_conv.rs` was wrong by up to 1.385), and a
+single-tap delta input produced all zeros. The fix attributes the write to
+every enclosing range so each loop carries the element with its own `OpPhi`;
+the inner loop's exit value feeds the outer latch. Gate:
+`vk_conv2d_{pad0,pad1,stride2,dilation2}`, `vk_conv3d_slices` and
+`vk_multi_axis_window_reduce` (all <2e-4 vs the host; before: 6 of 7 failed).
+
+The same kernel also emitted invalid SPIR-V for bool logic: `bool != true`
+became `OpINotEqual %bool` and mask AND/OR/XOR became `OpBitwiseAnd/Or/Xor` on
+bool operands. `spirv-val` rejects both (`Expected operands to be scalar or
+vector int: INotEqual`), and the construct appears wherever a padded/gated load
+has a `valid` mask. `Cmpeq`/`Cmpne`/`And`/`Or`/`Xor` now use
+`OpLogicalEqual/NotEqual/And/Or` (bool XOR is logical inequality). Gate:
+`tests/vk_spirv.rs::renders_padded_conv_reduce` (fails validation without it).
+
+**Autotune.** `DEFAULT_DEVICE=auto` ran the whole device suite before printing
+anything and had no bound: two processes could sit in NVRTC for >15 minutes with
+no GPU activity and no `autotune:` line (tralala #5). `select_fastest_device`
+now prints the candidate list before the suite, benchmarks each device in a
+worker with `AUTORUST_AUTOTUNE_DEVICE_TIMEOUT_MS` (default 60 s) and the whole
+run with `AUTORUST_AUTOTUNE_TIMEOUT_MS` (120 s), skips a device that misses its
+deadline (the worker is left to finish; selection is one-shot at startup), and
+caches the winner in the disk cache keyed by the build and candidate list, so a
+second process prints `autotune: CUDA (cached)` and proceeds.
+`AUTORUST_AUTOTUNE_REFRESH` re-measures and `AUTORUST_AUTOTUNE=0` keeps the
+priority pick. CPU-only boxes never list CUDA (`device_count()` is 0 without libcuda), and
+`AUTORUST_AUTOTUNE_DEVICES` still restricts the set. Verified on the RTX 3060:
+cold `benchmarking CUDA, CL, RUST, CC, RAYON` then the table, warm one line;
+1 ms budgets skip every device; `AUTORUST_AUTOTUNE=0` keeps CUDA.
+
+**`Tensor::to_list_many`.** Co-realize a set of outputs in one schedule and
+decode each (`Tensor::realize_many` plus per-tensor reads), the multi-output
+companion the tralala report asked for. Gate: `tests/realize_siblings.rs`.
+
+**Cache identity audit.** Three gaps of the same class as §9.127's un-sourced
+`PROGRAM`:
+- `Graph::content_key` ignored the node `tag`. Tags are semantic here (codegen
+  skips optimisation for tagged kernels, `decomp_dtype` picks a decomposition
+  from tags, `mergeable`/`TC` change lowering), so a content hit could reuse a
+  kernel compiled under another mode. The tag is now hashed (a documented
+  divergence from tinygrad's `ast.key`).
+- `render_cache_key` did not include `VK_NO_FMA`/`VK_NO_UNROLL`, which change
+  the emitted SPIR-V; both are now part of the key.
+- `compile_linear` now has a debug assertion that one `CALL` id cannot map to
+  two programs with different `elf_key`s — the direct check that would have
+  caught the cached-PROGRAM collision at the point of use.
+The other `pm_apply_rangeify` rebuild sites were audited:
+`create_bufferize_and_index_based_on_ranges` and the pad/stack conversions
+create fresh nodes by design (they do not inherit
+side-table entries in tinygrad either), and the post-apply passes
+(`close_store_ends`, `pm_fix_deviceless`) run after the range tables are no
+longer consulted, so `stage_reduce_prologue`/`stage_prologue_in_body` were the
+only rebuilds that needed the carry.
+
+Separate issue observed while bisecting, not fixed here: a 5-axis reduce of an
+expanded weighted view (`sum` over five axes) panics in
+`postrange::try_matmul_tiling` with `TGERR: local is for globals` — the matmul
+tiling heuristic applies `LOCAL` to an axis the scheduler classifies as a
+reduce axis. The synthetic case is in the bisect history, not in the suite.
