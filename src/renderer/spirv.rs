@@ -149,6 +149,10 @@ mod op {
     pub const S_REM: u16 = 138;
     pub const F_REM: u16 = 140;
 
+    pub const LOGICAL_EQUAL: u16 = 164;
+    pub const LOGICAL_NOT_EQUAL: u16 = 165;
+    pub const LOGICAL_OR: u16 = 166;
+    pub const LOGICAL_AND: u16 = 167;
     pub const SELECT: u16 = 169;
     pub const I_EQUAL: u16 = 170;
     pub const I_NOT_EQUAL: u16 = 171;
@@ -1713,13 +1717,20 @@ impl<'a> Emitter<'a> {
                     {
                         store_in_if.insert(root, true);
                     }
-                    if let Some((buf, k)) = self.const_elem(&info.srcs[0])
-                        && let Some((r, _)) = ranges.last()
-                    {
-                        self.loop_writes
-                            .entry(r.clone())
-                            .or_default()
-                            .push((buf, k));
+                    if let Some((buf, k)) = self.const_elem(&info.srcs[0]) {
+                        // Attribute the write to *every* enclosing range, not
+                        // just the innermost one. A reduce accumulator is
+                        // written in the innermost reduce loop but has to be
+                        // carried across the outer reduce loops too; carrying it
+                        // only in the innermost loop made each outer iteration
+                        // restart from zero (VK multi-axis reductions dropped
+                        // all but the last outer contribution).
+                        for (r, _) in &ranges {
+                            self.loop_writes
+                                .entry(r.clone())
+                                .or_default()
+                                .push((buf.clone(), k));
+                        }
                     }
                 }
                 _ => {}
@@ -2304,9 +2315,32 @@ impl<'a> Emitter<'a> {
                     self.d(op::U_MOD, ty, &[ops[0], ops[1]])
                 }
             }
-            Ops::Xor => self.d(op::BITWISE_XOR, ty, &[ops[0], ops[1]]),
-            Ops::Or => self.d(op::BITWISE_OR, ty, &[ops[0], ops[1]]),
-            Ops::And => self.d(op::BITWISE_AND, ty, &[ops[0], ops[1]]),
+            // SPIR-V bitwise ops are integer-only; bool uses the logical forms
+            // (a bool XOR is "not equal").
+            Ops::Xor => {
+                let (_, cat, _) = self.value(&srcs[0]);
+                if cat == Cat::Bool {
+                    self.d(op::LOGICAL_NOT_EQUAL, ty, &[ops[0], ops[1]])
+                } else {
+                    self.d(op::BITWISE_XOR, ty, &[ops[0], ops[1]])
+                }
+            }
+            Ops::Or => {
+                let (_, cat, _) = self.value(&srcs[0]);
+                if cat == Cat::Bool {
+                    self.d(op::LOGICAL_OR, ty, &[ops[0], ops[1]])
+                } else {
+                    self.d(op::BITWISE_OR, ty, &[ops[0], ops[1]])
+                }
+            }
+            Ops::And => {
+                let (_, cat, _) = self.value(&srcs[0]);
+                if cat == Cat::Bool {
+                    self.d(op::LOGICAL_AND, ty, &[ops[0], ops[1]])
+                } else {
+                    self.d(op::BITWISE_AND, ty, &[ops[0], ops[1]])
+                }
+            }
             Ops::Shl => {
                 let sh = self.shift_amount(&srcs[1], rcat, lanes);
                 self.d(op::SHIFT_LEFT_LOGICAL, ty, &[ops[0], sh])
@@ -2334,7 +2368,11 @@ impl<'a> Emitter<'a> {
             }
             Ops::Cmpeq => {
                 let (_, cat, _) = self.value(&srcs[0]);
-                if cat.is_float() {
+                if cat == Cat::Bool {
+                    // `OpIEqual` is not valid on bool operands; the logical
+                    // forms are (`valid` masks are `bool != true` in the graph).
+                    self.d(op::LOGICAL_EQUAL, ty, &[ops[0], ops[1]])
+                } else if cat.is_float() {
                     self.d(op::F_ORD_EQUAL, ty, &[ops[0], ops[1]])
                 } else {
                     self.d(op::I_EQUAL, ty, &[ops[0], ops[1]])
@@ -2342,7 +2380,9 @@ impl<'a> Emitter<'a> {
             }
             Ops::Cmpne => {
                 let (_, cat, _) = self.value(&srcs[0]);
-                if cat.is_float() {
+                if cat == Cat::Bool {
+                    self.d(op::LOGICAL_NOT_EQUAL, ty, &[ops[0], ops[1]])
+                } else if cat.is_float() {
                     self.d(op::F_UNORD_NOT_EQUAL, ty, &[ops[0], ops[1]])
                 } else {
                     self.d(op::I_NOT_EQUAL, ty, &[ops[0], ops[1]])

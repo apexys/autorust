@@ -145,6 +145,25 @@ fn renders_softmax_and_amax() {
     check("softmax", k);
 }
 
+/// A padded 3x3 conv renders the gated-load + multi-axis reduce kernel whose
+/// `valid` masks are bool comparisons. SPIR-V has no bitwise/logical ops on
+/// bools that accept integer instructions: these must lower to the logical
+/// forms (`OpLogicalNotEqual`/`OpLogicalAnd`), which `spirv-val` enforces.
+#[test]
+fn renders_padded_conv_reduce() {
+    let ctx = Ctx::new();
+    let data: Vec<f32> = (0..4 * 8 * 8).map(|i| (i % 13) as f32 * 0.1 - 0.6).collect();
+    let wd: Vec<f32> = (0..8 * 4 * 9).map(|i| (i % 7) as f32 * 0.1 - 0.3).collect();
+    let x = Tensor::from_slice(&ctx, &data, None, Some("INTERP")).reshape([1, 4, 8, 8]);
+    let w = Tensor::from_slice(&ctx, &wd, None, Some("INTERP")).reshape([8, 4, 3, 3]);
+    let out = x.conv2d(&w, None, 1, 1, 1, &[1, 1], None);
+    let k = {
+        let mut c = ctx.borrow_mut();
+        render_roots(&mut c, vec![out.uop().clone()])
+    };
+    check("padded_conv", k);
+}
+
 /// A bool literal in the graph must render as `OpConstantTrue/False`.
 #[test]
 fn renders_bool_constants() {
