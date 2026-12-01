@@ -1482,8 +1482,28 @@ fn matmul_ranges(
     // The two operands must each own a distinct output axis. This is what
     // distinguishes `A[m,k] * B[k,n]` from `x*x` (layernorm variance), where
     // both operands iterate the same ranges.
-    let ir0: Vec<UopId> = in0r.iter().filter(|u| !in1r.contains(u)).cloned().collect();
-    let ir1: Vec<UopId> = in1r.iter().filter(|u| !in0r.contains(u)).cloned().collect();
+    //
+    // Only output axes qualify: a range that is *reduced* by this kernel cannot
+    // be tiled as M/N. A broadcast weight under a multi-axis reduce can leave a
+    // private reduce range on one operand (the conv-tail case), and tiling it
+    // makes `apply_opt(LOCAL)` hit the scheduler's "local is for globals"
+    // assertion.
+    let is_output = |ctx: &mut UOpCtx, r: &UopId| {
+        matches!(
+            AxisType::range_axis_type(ctx, r.clone()),
+            AxisType::Global | AxisType::Weak
+        )
+    };
+    let ir0: Vec<UopId> = in0r
+        .iter()
+        .filter(|u| !in1r.contains(u) && is_output(ctx, u))
+        .cloned()
+        .collect();
+    let ir1: Vec<UopId> = in1r
+        .iter()
+        .filter(|u| !in0r.contains(u) && is_output(ctx, u))
+        .cloned()
+        .collect();
     if ir0.is_empty() || ir1.is_empty() {
         let info = |ctx: &UOpCtx, rs: &[UopId]| -> Vec<(AxisType, i64)> {
             rs.iter()
