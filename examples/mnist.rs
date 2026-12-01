@@ -15,7 +15,7 @@
 //!
 //! Port conveniences (not in tinygrad): `TRAIN_N`/`TEST_N` limit the dataset to a
 //! prefix for quick runs, and `MNIST_DIR` sets the download cache (default
-//! `/tmp/opencode/mnist`).
+//! `<temp>/mnist`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,7 +102,7 @@ fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
 pub fn mnist_dir() -> PathBuf {
     std::env::var("MNIST_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/tmp/opencode/mnist"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("mnist"))
 }
 
 /// Download `url` through `sh -c 'curl … | gunzip > path'` unless it's cached.

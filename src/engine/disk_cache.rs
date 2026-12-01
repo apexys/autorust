@@ -38,7 +38,7 @@ fn cache_root() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(h).join(".cache").join("autorust"));
     }
-    Some(PathBuf::from("/tmp/opencode/autorust-cache"))
+    Some(std::env::temp_dir().join("autorust-cache"))
 }
 
 /// FNV-1a 64-bit — a stable, dependency-free file-name hash (the value itself is
