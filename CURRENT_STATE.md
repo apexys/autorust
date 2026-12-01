@@ -7393,3 +7393,29 @@ previous `HEAD`) plus `test_schedule_diff`'s single-output
 `reduce broadcast reduce` kernel count (the port realises `r = a*b` where
 tinygrad recomputes it: an extra kernel, same values — a separate
 `pm_realize` divergence, still open).
+
+
+### 9.134 `pm_limit_bufs` replaces the fusion-budget heuristic (2026-12-01)
+
+Devices with a hard kernel-buffer limit (`METAL` exposes 31
+`[[buffer(n)]]` slots; `VK` reports `maxPerStageDescriptorStorageBuffers`) need
+a kernel split before it is emitted. The port approximated this with
+`budget_realizations` (a leaf-buffer union with a hardcoded 2/3 headroom) and
+then re-ran the whole rangeify up to three times if a kernel still overflowed.
+Upstream has a precise pass: `pm_limit_bufs` matches a `BINARY`/`TERNARY` root
+whose reachable buffer set exceeds `MAX_BUFS - 1` and bufferizes each
+elementwise source under fresh `WEAK` ranges, then re-indexes it with the
+original ranges (`rangeify.py:353-382`, run at `:600`).
+
+Porting it removed the heuristic, the retry loop, and `max_kernel_buffers`; a
+single split now happens exactly where the overflow is measured. Two port
+details: the leaf set includes `Ops::Buffer` (the graph is still
+pre-`pm_add_buffers`, so leaves have not become `PARAM` yet) and
+`AUTORUST_MAX_KERNEL_BUFFERS` overrides the per-device limit, matching
+upstream's `MAX_KERNEL_BUFFERS`.
+
+Gates: two unit tests (`limit_bufs_splits_an_over_budget_kernel`,
+`limit_bufs_is_a_noop_without_a_limit`), the full suite, and the backend
+harness with `AUTORUST_MAX_KERNEL_BUFFERS=4` (which forces the split on every
+backend, including INTERP/CPU/CL/VK). Metal itself is macOS-only and was not
+run here.

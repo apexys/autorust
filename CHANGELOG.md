@@ -41,6 +41,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ranges now qualify; such kernels fall back to the generic optimizer. Gate:
   `tests/reduce_multi_axis.rs` (host f64 reference; panicked before the fix).
 
+### Added
+
+- **`AUTORUST_MAX_KERNEL_BUFFERS` (2026-12-01).** Overrides the per-device
+  kernel-buffer limit for the scheduler (`0` disables it). See
+  `CONFIGURATION.md`.
+
 ### Fixed
 
 - **`tuplize` no longer expands shared DAGs exponentially (2026-12-01).** The
