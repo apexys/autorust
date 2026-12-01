@@ -720,6 +720,31 @@ impl Tensor {
         Self::decode::<T>(sess.tensor_bytes(ctx, uop))
     }
 
+    /// Co-realize several tensors in one schedule, then decode each to host
+    /// values — tinygrad's `Tensor.realize(*tensors)` followed by per-tensor
+    /// reads.
+    ///
+    /// This is the multi-output companion of [`Tensor::realize_many`]: outputs
+    /// that share a lazy subgraph (multi-scale heads, auxiliary losses) must be
+    /// scheduled together, so reading them one at a time re-plans each read and
+    /// can observe in-place updates from the previous schedule. All tensors must
+    /// come from the same [`Ctx`]; the result has one `Vec<T>` per input.
+    pub fn to_list_many<T: ReadDtype>(tensors: &[&Tensor], sess: &mut Session) -> Vec<Vec<T>> {
+        let Some(first) = tensors.first() else {
+            return Vec::new();
+        };
+        for t in &tensors[1..] {
+            first.ctx().ensure_same(t.ctx());
+        }
+        let ctx = first.ctx();
+        let mut c = ctx.borrow_mut();
+        Tensor::realize_many(&mut c, sess, tensors.iter().copied());
+        tensors
+            .iter()
+            .map(|t| t.to_list_ctx::<T>(&mut c, sess))
+            .collect()
+    }
+
     /// [`Tensor::to_list`] with a throwaway [`Session`] (one-shot reads).
     ///
     /// See [`Tensor::to_bytes_fresh`]: it inherits this tensor's device; realize

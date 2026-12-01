@@ -142,3 +142,29 @@ fn contiguous_does_not_clobber_noncontiguous_source() {
     assert_eq!(cv, vec![1., 4., 2., 5., 3., 6.]);
     assert_eq!(sv, vec![2., 8., 4., 10., 6., 12.]);
 }
+
+/// `Tensor::to_list_many` co-realizes several outputs in one schedule and
+/// decodes each; the values must match the per-output contract (and be stable
+/// across a second call).
+#[test]
+fn to_list_many_co_realizes_outputs() {
+    let ctx = Ctx::new();
+    let x = x64(&ctx, 1.0);
+    let h = x.mul(2.0).add(&x);
+    let y1 = h.mul(3.0).add(&h); // 12x
+    let y2 = h.mul(5.0).sub(&h).add(&h); // 15x
+    let mut s = Session::new();
+    let both = Tensor::to_list_many::<f32>(&[&y1, &y2], &mut s);
+    assert_eq!(both.len(), 2);
+    for (i, &v) in both[0].iter().enumerate() {
+        assert!((v - i as f32 * 12.0).abs() < 1e-4, "y1[{i}]={v}");
+        assert!(
+            (both[1][i] - i as f32 * 15.0).abs() < 1e-4,
+            "y2[{i}]={}",
+            both[1][i]
+        );
+    }
+    let again = Tensor::to_list_many::<f32>(&[&y1, &y2], &mut s);
+    assert_eq!(both, again, "co-realized reads changed on the second call");
+    assert!(Tensor::to_list_many::<f32>(&[], &mut s).is_empty());
+}
