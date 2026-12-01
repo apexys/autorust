@@ -43,6 +43,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`tuplize` no longer expands shared DAGs exponentially (2026-12-01).** The
+  key used by the `commutative` rewrite built Python's nested tuple eagerly, so
+  a DAG that shares a node at every level cost 2^depth. On a 4k-node
+  sort/scatter sink the scheduler was OOM-killed building it. Keys are now
+  built from a memo of shared `Rc<TupKey>` children, and comparisons
+  short-circuit on `Rc::ptr_eq` (`UOpCtx::tuplize_cmp` builds both sides from
+  one memo). Gate: `uop::ctx::tests`.
 - **Autograd gradients no longer leak the step (2026-12-01).** `Tensor.grad` was
   stored on the arena node and held the VJP expression strongly; the VJP
   usually references the op's output, which references the target, so the graph

@@ -7363,3 +7363,33 @@ Gate: `tests/graph_lifetime.rs::gradients_release_the_arena`.
     `OnnxModel::ctx`, so embedding an ONNX model inside a larger session forces
     host copies. A `run_in(&mut Session, ...)` would compose better; the replay
     plan and buffer aliasing need to be made explicit first.
+
+
+### 9.133 Sink cleanups run in upstream order (2026-12-01)
+
+`pm_reduce_simplify` and `pm_const_buffer_folding` used to run *after*
+`split_kernels`, on kernel-local graphs. Upstream runs them at the sink, in the
+same rewrite as `symbolic`/`pm_remove_bufferize`, before `pm_add_buffers`
+(`rangeify.py:596-607`). The port now does the same, and `close_store_ends` —
+a port-only pass that re-closed loop ranges because the bufferize rule built
+ENDs from the pre-rewrite store value — is gone: with the cleanups applied
+before bufferize, the ENDs are correct by construction. No test needed it.
+
+Two latent bugs surfaced while validating the move; both are fixed:
+
+- **`tuplize` was exponential on shared DAGs.** See the changelog entry and
+  `uop::ctx::tests::tuplize_is_linear_on_shared_dags`. Pre-bufferize graphs are
+  large and heavily shared (the sort/scatter fast path is ~4k nodes), so
+  `commutative` tried to materialise a 2^depth tuple and was OOM-killed at
+  >50 GB. This was invisible while the cleanup ran on small kernel bodies.
+- The follow-on comparison: two independently built keys share no `Rc`s, so
+  `Ord` walked the whole expansion; `tuplize_cmp` builds both from one memo.
+
+Validation: the full suite is green (468 tests), and the Python differential
+gates went from 7 to 6 pre-existing failures — `test_native_exec::test_sum_chain`
+("double realize recompiled") now passes. The remaining failures are the
+codegen/CUDA render diffs and `pm_add_gpudims` (all failing identically on the
+previous `HEAD`) plus `test_schedule_diff`'s single-output
+`reduce broadcast reduce` kernel count (the port realises `r = a*b` where
+tinygrad recomputes it: an extra kernel, same values — a separate
+`pm_realize` divergence, still open).
