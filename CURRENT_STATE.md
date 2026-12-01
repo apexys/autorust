@@ -444,7 +444,7 @@ Rust pipeline (`src/codegen/pipeline.rs` `stages()`/`post_stages()`). ✅ = wire
 | 26 | casted consts `pm_casted_consts` | ✅ | walk |
 | 27 | add implicit barriers `pm_implicit_barriers` | ✅ | `pipeline::pm_implicit_barriers` (raw + WAR) |
 | 28 | add control flow `pm_add_control_flow` | ✅ | `pipeline::add_control_flow` (CFGContext) |
-| 29 | number params `pm_number_params` | ⬜ | buffer params are numbered by `debuf`; only unbound named PARAMs (slot `-1`) need it, and those are not supported end-to-end (§9.132 item 10) |
+| 29 | number params `pm_number_params` | ⬜ | buffer params are numbered by `debuf`; only unbound named PARAMs (slot `-1`) need it, and those are not supported end-to-end (§9.132 item 9) |
 
 **Remaining real gaps**: `get_late_rewrite_patterns`+`get_transcendental_patterns`
 (#23), then `pm_number_params` (#29). Descoped: images (#16), `multi_pm` (#1).
@@ -7208,7 +7208,7 @@ f64 reference within 2e-4).
 
 ### 9.132 Structural review: tinygrad-shaped state, caches and pipelines (2026-12-01)
 
-A review of the architecture for leftover tinygrad assumptions. Four of them
+A review of the architecture for leftover tinygrad assumptions. Five of them
 were real bugs and are fixed here; the rest are recorded with a recommendation
 and severity.
 
@@ -7257,21 +7257,25 @@ has neither, so `Tensor::variable(..., param=true)` used in arithmetic produced
 a kernel argument named `data-1_` (rejected by RUST/CL/CUDA) and, on the
 reference interpreter, a silent 0 for every element. `program_info_from_sink`
 now panics with `TGERR: unbound symbolic variable … (slot -1)`; the underlying
-`bind`/`var_vals` feature is still absent (finding 10).
+`bind`/`var_vals` feature is still absent (finding 9).
+
+**Fixed: the autograd gradient was an `Rc` cycle.** `Node.grad` held the VJP
+expression strongly, and the VJP usually references the op's output, which
+references the target (`d(exp) = g * y`): `target -> grad -> output -> target`.
+Dropping a graph after `backward()` without `clear_grad`/`zero_grad` therefore
+kept the whole step alive (measured: 16 live nodes after dropping a two-op
+graph, 0 after `clear_grad`). Python's GC collects that cycle; `Rc` cannot, and
+a `Weak` handle is not an option because nothing else owns the VJP. The
+gradient now lives on the `Tensor` handle (`Tensor::grad`/`set_grad`/
+`clear_grad`, an `Rc` cell shared by clones), which is tinygrad's actual model
+— `Tensor.grad` is an attribute of the tensor object, not of the graph — so
+the last clone really does release it, and the gradient also survives
+`_apply_map_to_tensors` (a realized handle keeps its grad). `UOpCtx::grad`/
+`set_grad`/`clear_grad` and `Node.grad` are gone; callers use the tensor.
+Gate: `tests/graph_lifetime.rs::gradients_release_the_arena`.
 
 **Open findings, in priority order.**
 
-1. **Gradients form an `Rc` cycle (medium; user-visible when `zero_grad` is
-   skipped).** `Node.grad` holds the VJP expression strongly, and the VJP often
-   references the op's output, which references the target (`d(exp) = g*y`).
-   Dropping a graph after `backward()` without `clear_grad`/`zero_grad` leaves
-   the whole step alive: measured 16 live nodes after dropping a two-op graph,
-   zero after `clear_grad`. Python's GC handles this; `Rc` cannot. Options:
-   move `.grad` to the `Tensor` object (tinygrad's actual semantics; a `Tensor`
-   cell shared by clones, so dropping the handle releases the gradient), or
-   keep an arena-owned table with an explicit lifetime (then `zero_grad` or
-   `clear_derived_caches` is required). The tests currently attach gradients by
-   uop (`UOpCtx::set_grad`), so the first option needs a small test/API update.
 2. **Pipeline order diverges from upstream (medium; the instrument behind
    §9.127 and `close_store_ends`).** `pm_reduce_simplify` and
    `pm_const_buffer_folding` run *after* `split_kernels`, while upstream runs

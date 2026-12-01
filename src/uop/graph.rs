@@ -111,11 +111,6 @@ pub struct Node {
     /// one that allocated it: `buffer_of` re-aliases this allocation instead of
     /// handing out a fresh, uninitialized base.
     pub realized_buffer: RefCell<Option<crate::runtime::buffer::Buffer>>,
-    /// Autograd gradient attached to this node (tinygrad `Tensor.grad`). Stored
-    /// on the node (interior-mutable) so it dies with the graph rather than
-    /// growing a ctx-wide map; the value is a strong handle so the gradient
-    /// subgraph stays alive while attached.
-    pub grad: RefCell<Option<UopId>>,
     /// High-level `conv2d` parameters when this node is a convolution result.
     /// Export metadata only: not part of node identity and freed with the node.
     pub conv: RefCell<Option<Box<ConvMeta>>>,
@@ -123,7 +118,7 @@ pub struct Node {
 
 // Node identity is its process-unique id (two handles to the same node are the
 // same node). Implemented manually so the interior-mutable side tables are not
-// compared (and `grad` cannot recurse through itself).
+// compared.
 impl PartialEq for Node {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
@@ -243,6 +238,14 @@ impl Graph {
         arg: Arg,
         tag: Arg,
     ) -> UopId {
+        if crate::helpers::env::get("AUTORUST_DBG_INTERN").is_some() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            if n % 200_000 == 0 {
+                eprintln!("DBG intern {n} (live {})", self.interner.len());
+            }
+        }
         let arg = normalize_arg(arg);
         let tag = normalize_arg(tag);
         // Opportunistic prune of dead weak entries so the table cannot grow
@@ -272,7 +275,6 @@ impl Graph {
             addrspace_c: RefCell::new(None),
             initial_data: RefCell::new(None),
             realized_buffer: RefCell::new(None),
-            grad: RefCell::new(None),
             conv: RefCell::new(None),
         });
         self.interner.insert(k, Rc::downgrade(&node));

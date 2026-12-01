@@ -131,9 +131,10 @@ fn buffer_offset_view_copy_works_on_host() {
     assert_eq!(buffer_bytes(&dst), vec![5u8, 6, 7, 8]);
 }
 
-/// 9.2 residual — the staged `initial_data` bytes and the attached autograd
-/// `grad` live on the graph node, so both are freed with the tensor's subgraph
-/// instead of leaking in a ctx-wide side table.
+/// 9.2 residual — the staged `initial_data` bytes live on the graph node, so
+/// they are freed with the tensor's subgraph instead of leaking in a ctx-wide
+/// side table. (The autograd gradient is no longer node-owned; see
+/// `tests/graph_lifetime.rs` for its lifetime.)
 #[test]
 fn node_side_data_dies_with_the_node() {
     let ctx = Ctx::new();
@@ -151,23 +152,9 @@ fn node_side_data_dies_with_the_node() {
         )
     };
 
-    {
-        let g = ctx.raw().cint(7);
-        ctx.raw().set_grad(&t.uop(), g);
-    }
-    let grad_weak = {
-        let u = t.uop();
-        let b = u.node.grad.borrow();
-        Rc::downgrade(&b.as_ref().expect("grad attached to the node").node)
-    };
-
     drop(t);
     assert!(
         bytes.upgrade().is_none(),
         "initial_data must be freed with its node"
-    );
-    assert!(
-        grad_weak.upgrade().is_none(),
-        "grad must be freed with its node"
     );
 }

@@ -3,7 +3,7 @@
 For each optimizer we build a fresh 3-element parameter with an explicit
 gradient, run `steps` optimizer steps in tinygrad (TRAINING context), and emit
 the resulting parameter values. The Rust test rebuilds the same parameter,
-attaches the same gradient via `UOpCtx::set_grad`, runs the same number of
+attaches the same gradient via `Tensor::set_grad`, runs the same number of
 steps, and compares. Running more than one step pins optimizer-state
 persistence (momentum / Adam moments).
 

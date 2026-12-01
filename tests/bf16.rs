@@ -107,7 +107,7 @@ fn adam_step_with_bf16_param_is_finite() {
         Some(dtype::BFLOAT16),
         None,
     );
-    ctx.raw().set_grad(&p.uop(), g.uop().clone());
+    p.set_grad(&g);
     let opt = Adam::new(vec![p.clone()], 0.001);
     for _ in 0..3 {
         opt.step(&mut sess);

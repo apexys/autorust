@@ -181,7 +181,7 @@ pub trait Optim {
         let params = self.params();
         let grads: Vec<Tensor> = params
             .iter()
-            .map(|p| match ctx.grad(&p.uop()) {
+            .map(|p| match p.grad_uop() {
                 Some(g) => Tensor::from_uop(&ctx, g),
                 // Missing grad → zero, so `_apply_update` leaves the param as-is
                 // (tinygrad would `unwrap` and raise; the port stays forgiving).
@@ -244,7 +244,7 @@ pub trait Optim {
     /// `Optimizer.zero_grad`: clear each parameter's attached gradient.
     fn zero_grad(&self) {
         for p in self.params() {
-            p.ctx().borrow().clear_grad(&p.uop());
+            p.clear_grad();
         }
     }
 }
@@ -728,7 +728,7 @@ impl Optim for SGD {
         self.inner
             .params()
             .iter()
-            .map(|p| match ctx.grad(&p.uop()) {
+            .map(|p| match p.grad_uop() {
                 Some(g) => {
                     let g = Tensor::from_uop(ctx, g);
                     let g_lr = g.mul_ctx(ctx, self.inner.lr as f64);

@@ -493,7 +493,11 @@ impl Tensor {
     }
 
     /// `Tensor.backward(gradient)` (`tensor.py:657`): run `compute_gradient` and
-    /// attach each target's gradient to its graph node (accumulating).
+    /// attach each target's gradient to the target tensor (accumulating).
+    ///
+    /// The gradient is stored on the [`Tensor`] handle, not on the arena node:
+    /// a VJP usually references the op's output, so a node-owned gradient would
+    /// close an `Rc` cycle and keep the step alive after all handles are gone.
     pub fn backward(&self, targets: &[Tensor], gradient: Option<Tensor>) {
         self.backward_ctx(&mut self.ctx.borrow_mut(), targets, gradient)
     }
@@ -501,12 +505,12 @@ impl Tensor {
     pub fn backward_ctx(&self, ctx: &mut UOpCtx, targets: &[Tensor], gradient: Option<Tensor>) {
         let gs = self.gradient_ctx(ctx, targets, gradient);
         for (t, g) in targets.iter().zip(gs) {
-            match ctx.grad(&t.uop()) {
+            match t.grad_uop() {
                 Some(prev) => {
                     let sum = ctx.add(prev, g.uop());
-                    ctx.set_grad(&t.uop(), sum);
+                    t.set_grad_uop(sum);
                 }
-                None => ctx.set_grad(&t.uop(), g.uop()),
+                None => t.set_grad_uop(g.uop()),
             }
         }
     }

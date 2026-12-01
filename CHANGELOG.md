@@ -43,6 +43,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Autograd gradients no longer leak the step (2026-12-01).** `Tensor.grad` was
+  stored on the arena node and held the VJP expression strongly; the VJP
+  usually references the op's output, which references the target, so the graph
+  was an `Rc` cycle that only `zero_grad`/`clear_grad` broke (16 live nodes
+  after dropping a two-op graph). Gradients now live on the `Tensor` handle
+  (`Tensor::grad`/`set_grad`/`clear_grad`, shared by clones), matching
+  tinygrad's `Tensor.grad` attribute; dropping the handles releases them.
+  `UOpCtx::grad`/`set_grad`/`clear_grad` are removed in favour of the tensor
+  methods. Gate: `tests/graph_lifetime.rs`.
 - **Unbound symbolic variables no longer compute 0 on `INTERP` (2026-12-01).**
   A named variable (`Tensor::variable(..., param=true)`) becomes a `PARAM` with
   slot `-1`; the port has no `pm_number_params` and no `var_vals` binding, so it

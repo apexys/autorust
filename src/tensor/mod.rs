@@ -209,13 +209,13 @@ impl AsCtx for &mut RefMut<'_, UOpCtx> {
 /// Python `Tensor.__slots__ = ("uop",)`. In v0.14 a `Tensor` is a Python object
 /// whose identity keeps its `UOp` (and, once realized, its buffer) alive. The Rust
 /// port models that explicitly: a `Tensor` is a **`Clone`** handle (not `Copy`)
-/// holding a strong [`UopId`] (`Rc<Node>`) plus an `Rc` realized-buffer cell
-/// shared by all clones. `grad` is attached to the arena node (`Node.grad`,
-/// tinygrad's `Tensor.grad`) and read/written through [`UOpCtx::grad`]; note that
-/// a VJP can reference the op's output, so the graph survives dropping the
-/// tensors until `clear_grad`/`zero_grad` breaks that cycle. Whether a tensor is
-/// a *trainable parameter* is a property of the `Module` tree
-/// (see [`nn::Module`]), not of the tensor.
+/// holding a strong [`UopId`] (`Rc<Node>`) plus an `Rc` realized-buffer and an
+/// `Rc` gradient cell, all shared by clones. `grad` lives here (tinygrad's
+/// `Tensor.grad` is an attribute of the tensor object) rather than on the arena
+/// node: a VJP usually references the op's output, which references the target,
+/// so a node-owned gradient is an `Rc` cycle and would keep the whole step alive
+/// after every handle was dropped. Whether a tensor is a *trainable parameter*
+/// is a property of the `Module` tree (see [`nn::Module`]), not of the tensor.
 pub struct Tensor {
     /// The tensor's UOp, **shared by all clones**. tinygrad's `Tensor.uop()` is a
     /// mutable attribute: `_apply_map_to_tensors` (tensor.py:248) replaces it in
@@ -225,6 +225,12 @@ pub struct Tensor {
     uop_cell: Rc<RefCell<UopId>>,
     /// Realized storage, shared by clones and reused across reads.
     buffer: Rc<RefCell<Option<Buffer>>>,
+    /// Autograd gradient attached to this tensor (tinygrad `Tensor.grad`),
+    /// shared by clones. It holds the VJP expression strongly; that expression
+    /// usually references this tensor's op output, so keeping it on the arena
+    /// node would close an `Rc` cycle (`target -> grad -> output -> target`).
+    /// On the handle it is released when the last clone is dropped.
+    grad: Rc<RefCell<Option<UopId>>>,
     /// The arena this tensor belongs to.
     ctx: Ctx,
 }
@@ -234,6 +240,7 @@ impl Clone for Tensor {
         Tensor {
             uop_cell: self.uop_cell.clone(),
             buffer: self.buffer.clone(),
+            grad: self.grad.clone(),
             ctx: self.ctx.clone(),
         }
     }
@@ -268,6 +275,7 @@ impl Tensor {
         Tensor {
             uop_cell: Rc::new(RefCell::new(uop)),
             buffer: Rc::new(RefCell::new(None)),
+            grad: Rc::new(RefCell::new(None)),
             ctx: Ctx { inner: handle },
         }
     }
@@ -278,6 +286,7 @@ impl Tensor {
         Tensor {
             uop_cell: Rc::new(RefCell::new(uop)),
             buffer: Rc::new(RefCell::new(None)),
+            grad: Rc::new(RefCell::new(None)),
             ctx: ctx.clone(),
         }
     }
@@ -333,14 +342,36 @@ impl Tensor {
         Tensor::from_uop(ctx, u)
     }
 
-    /// The autograd gradient attached to this tensor's `uop` in `ctx` (see
-    /// [`UOpCtx::grad`]). `None` until `backward`/`gradient` populates it.
+    /// The autograd gradient attached to this tensor (tinygrad `Tensor.grad`).
+    /// `None` until [`Tensor::backward`] populates it.
     pub fn grad(&self) -> Option<Tensor> {
         self.grad_ctx(&self.ctx.borrow())
     }
     #[doc(hidden)]
     pub fn grad_ctx(&self, ctx: &UOpCtx) -> Option<Tensor> {
-        ctx.grad(&self.uop()).map(|g| Tensor::from_uop(ctx, g))
+        self.grad_uop().map(|g| Tensor::from_uop(ctx, g))
+    }
+
+    /// The raw gradient uop, without wrapping it (internal fast path).
+    #[doc(hidden)]
+    pub fn grad_uop(&self) -> Option<UopId> {
+        self.grad.borrow().clone()
+    }
+
+    /// Attach (or overwrite) `grad` as this tensor's gradient.
+    #[doc(hidden)]
+    pub fn set_grad_uop(&self, grad: UopId) {
+        self.grad.replace(Some(grad));
+    }
+
+    /// Attach `grad` as this tensor's gradient, forwarding its uop.
+    pub fn set_grad(&self, grad: &Tensor) {
+        self.set_grad_uop(grad.uop());
+    }
+
+    /// Drop the attached gradient (tinygrad `Optimizer.zero_grad`).
+    pub fn clear_grad(&self) {
+        self.grad.replace(None);
     }
 
     /// `Tensor.const`: `Tensor(UOp.const(b, dtype))`.

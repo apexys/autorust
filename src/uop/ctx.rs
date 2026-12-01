@@ -117,22 +117,6 @@ impl UOpCtx {
         out.node.conv.borrow().as_deref().cloned()
     }
 
-    /// Attach (or overwrite) the autograd gradient for tensor uop `target`
-    /// (stored on the node, so it is freed with the tensor's subgraph).
-    pub fn set_grad(&self, target: &UopId, grad: UopId) {
-        target.node.grad.replace(Some(grad));
-    }
-
-    /// Read the autograd gradient attached to tensor uop `target`, if any.
-    pub fn grad(&self, target: &UopId) -> Option<UopId> {
-        target.node.grad.borrow().clone()
-    }
-
-    /// Drop the gradient attached to tensor uop `target` (tinygrad `Optimizer.zero_grad`).
-    pub fn clear_grad(&self, target: &UopId) {
-        target.node.grad.replace(None);
-    }
-
     /// `UOp.const(bool)` in python's bool dtype.
     pub fn const_bool(&mut self, b: bool) -> UopId {
         self.const_py(crate::dtype::ConstVal::Bool(b), Some(crate::dtype::BOOL))

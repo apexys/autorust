@@ -46,3 +46,24 @@ fn repeated_realize_releases_the_arena() {
         "arena nodes retained after repeats"
     );
 }
+
+/// A backward pass must not outlive the tensors. The VJP usually references the
+/// op's output (`d(exp) = g * y`), which references the target, so a
+/// node-owned `grad` closed an `Rc` cycle and kept the whole step alive until
+/// `zero_grad`. The gradient now lives on the `Tensor` handle.
+#[test]
+fn gradients_release_the_arena() {
+    let ctx = Ctx::new();
+    {
+        let x = Tensor::from_slice(&ctx, &[0.5f32, -0.5, 1.5, -1.5], None, Some("INTERP"))
+            .to_param();
+        let y = x.exp().mul(&x).sum(None, false, None);
+        y.backward(std::slice::from_ref(&x), None);
+        assert!(x.grad().is_some(), "backward must attach a gradient");
+    }
+    assert_eq!(
+        ctx.borrow().g.live_len(),
+        0,
+        "dropping the tensors must release the gradient subgraph"
+    );
+}

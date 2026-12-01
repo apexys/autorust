@@ -161,7 +161,7 @@ fn main() {
         for t in [&q, &k, &v] {
             let g = t.grad().unwrap();
             g.realize(s);
-            t.ctx().raw().clear_grad(&t.uop());
+            t.clear_grad();
         }
         loss
     };
