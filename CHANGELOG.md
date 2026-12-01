@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
+Minor release: the fast gather/interpolation/scatter-add ops and
+`StepPlan::n_linears` that downstream consumers already use from `main`, plus
+the scheduler/program-cache work of the 2026-12 structural review — cached
+programs and ranges no longer pin arenas, the sink cleanups run in upstream
+order (and `close_store_ends` is gone), `pm_limit_bufs` replaces the
+fusion-budget heuristic, autograd gradients live on the tensor handle, and
+`tuplize` is linear on shared DAGs.
+
 ### Added
 
 - **Dynamic scatter-add CSR (2026-11-19).** `Tensor::scatter_add` now uses a
