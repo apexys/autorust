@@ -269,7 +269,7 @@ How to read it:
   `gather_interp` ~0.38-0.46 ms. Forward is parity because the existing lift
   already removes the mask; the value is the explicit scatter-add VJP and the
   conceptual memory drop from `out*domain` (148.8 GB) to `O(out)`; see
-  `CURRENT_STATE.md` §9.126.
+  `CURRENT_STATE.md` §9.128.
 - **Segment-sum / scatter-add.** Static-index scatter is a stable counting sort
   + `segment_sum` (O(E+C)); segment-sum is a split-cumsum prefix plus two
   gathers. Dynamic scatter uses a compact `(idx, e)` bitonic sort + binary

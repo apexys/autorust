@@ -7039,7 +7039,7 @@ additive APIs on `Tensor` (`src/tensor/indexing_fast.rs`); the existing one-hot
 - **`scatter_add(len, idx, values)`** uses a stable counting sort + CSR
   (`histogram -> exclusive prefix -> permutation -> gather -> segment_sum`) for
   a static `idx`; a dynamic index uses the compact sort+prefix path added in
-  §9.127, or a deterministic one-hot reduction when that is cheaper. All paths
+  §9.129, or a deterministic one-hot reduction when that is cheaper. All paths
   are atomic-free and repeat-run identical. VJP w.r.t. values is a gather at
   `idx` (out-of-range -> 0); `idx` has no gradient.
   Supported value dtype for this first version is f32 (the graph is
@@ -7066,9 +7066,9 @@ one-hot gather a direct load; the new path wins on semantics (explicit
 scatter-add VJP, no one-hot graph) and memory: the conceptual one-hot mask is
 `out*domain` (148.8 GB here) while the fast path stores `O(out)` (32 KB).
 
-### 9.127 Dynamic scatter-add CSR (2026-11-19)
+### 9.129 Dynamic scatter-add CSR (2026-11-19)
 
-Follow-up to §9.126. The dynamic-index `scatter_add` path no longer has to
+Follow-up to §9.128. The dynamic-index `scatter_add` path no longer has to
 build a `len x E` one-hot reduction.
 
 - The index and its original position are packed into one positive int64 key,
