@@ -1497,11 +1497,23 @@ fn realize_interior_contractions(
     }
 }
 
+/// Time one stage of `run_rangeify` under `AUTORUST_PROF` (no-op otherwise).
+fn stage_timer() -> Option<std::time::Instant> {
+    crate::engine::prof::enabled().then(std::time::Instant::now)
+}
+
+fn stage_done(name: &'static str, t: Option<std::time::Instant>) {
+    if let Some(t) = t {
+        crate::engine::prof::add(name, t.elapsed().as_secs_f64());
+    }
+}
+
 /// `run_rangeify` — rewrite the SINK into ranged INDEX/STAGE/RANGE form.
 pub fn run_rangeify(ctx: &mut UOpCtx, tsink: UopId, _debug: bool) -> UopId {
     let shared = Rc::new(RefCell::new(IndexingContext::new()));
 
     // get ops to realize
+    let t_stage = stage_timer();
     {
         let pm_realize = pm_generate_realize_map();
         graph_rewrite(
@@ -1516,8 +1528,10 @@ pub fn run_rangeify(ctx: &mut UOpCtx, tsink: UopId, _debug: bool) -> UopId {
         )
         .unwrap_or_else(|e| panic!("TGERR: get realize: {e}"));
     }
+    stage_done("rng.idx.realize_map", t_stage);
 
     // get the consumer map
+    let t_stage = stage_timer();
     let tsink_toposort = {
         let ictx = shared.borrow();
         let _ = ictx;
@@ -1538,11 +1552,15 @@ pub fn run_rangeify(ctx: &mut UOpCtx, tsink: UopId, _debug: bool) -> UopId {
         }
     }
 
+    stage_done("rng.idx.consumer_map", t_stage);
     // Host backends: the packed CPU GEMM is ~10x the generated matmul, so an
     // interior contraction with a big reduction is worth its own buffer.
+    let t_stage = stage_timer();
     realize_interior_contractions(ctx, &tsink_toposort, &consumer_map, &mut shared.borrow_mut());
+    stage_done("rng.idx.interior", t_stage);
 
     // explicit rangeify
+    let t_stage = stage_timer();
     let mut ending_ranges: HashMap<UopId, Vec<UopId>> = HashMap::new();
     for x in tsink_toposort.iter().rev() {
         // no ranges on kernels, they are internal
@@ -1752,7 +1770,9 @@ pub fn run_rangeify(ctx: &mut UOpCtx, tsink: UopId, _debug: bool) -> UopId {
         }
     }
 
+    stage_done("rng.idx.explicit", t_stage);
     // apply rangeify (bottom up)
+    let t_stage = stage_timer();
     let pm = pm_apply_rangeify();
     let tsink = graph_rewrite(
         ctx,
@@ -1765,6 +1785,7 @@ pub fn run_rangeify(ctx: &mut UOpCtx, tsink: UopId, _debug: bool) -> UopId {
         CtxVal::Idx(shared.clone()),
     )
     .unwrap_or_else(|e| panic!("TGERR: apply rangeify: {e}"));
+    stage_done("rng.idx.apply", t_stage);
 
     // if a deviceless value must materialize, place it on the sink device
     let dev = device_of(ctx, tsink.clone());
