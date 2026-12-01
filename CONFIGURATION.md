@@ -109,8 +109,12 @@ environment variables, or mutate `ctx.borrow_mut().settings`.
 | `DEFAULT_DEVICE` | device name, `auto` | first available (CUDA → METAL → CL → VK → RUST → CC → RAYON → INTERP) | Device used when a constructor gets no explicit device. `auto` runs `select_fastest_device()` lazily. |
 | `CUDA_DEVICE`, `CL_DEVICE`, `VK_DEVICE` | ordinal | `0` | Index appended to the priority-picked name (`CUDA:1`, `VK:1`); index 0 stays the bare name. |
 | `AUTORUST_AUTOTUNE_DEVICES` | comma-separated names | all candidates | Restrict `select_fastest_device()` / `DEFAULT_DEVICE=auto` to these. |
-| `AUTORUST_AUTOTUNE_QUIET` | any | unset | Suppress the autotune summary and per-device failure lines. |
+| `AUTORUST_AUTOTUNE_QUIET` | any | unset | Suppress the autotune progress, summary and per-device failure lines. |
 | `AUTORUST_AUTOTUNE_TRACE` | any | unset | Print the per-case timing samples. |
+| `AUTORUST_AUTOTUNE_DEVICE_TIMEOUT_MS` | milliseconds | `60000` | Per-device budget; a device still compiling when it expires is skipped. |
+| `AUTORUST_AUTOTUNE_TIMEOUT_MS` | milliseconds | `120000` | Total budget for the whole selection. |
+| `AUTORUST_AUTOTUNE_REFRESH` | any | unset | Ignore the cached winner and measure again. |
+| `AUTORUST_AUTOTUNE` | `0` | unset | Skip the suite entirely and keep the plain priority pick. |
 
 ### Lowering / policy
 

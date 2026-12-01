@@ -36,8 +36,17 @@
 //! `DEFAULT_DEVICE=auto` runs the same selection lazily on the first tensor
 //! creation. `AUTORUST_AUTOTUNE_DEVICES=METAL,RAYON` restricts the candidates;
 //! a bare `CL` there means every CL device, while `CL:1` means just that one.
+//!
+//! The selection is bounded and cached: each device gets
+//! `AUTORUST_AUTOTUNE_DEVICE_TIMEOUT_MS` (default 60 s) and the whole run
+//! `AUTORUST_AUTOTUNE_TIMEOUT_MS` (default 120 s). A device that is still
+//! compiling when its deadline expires is skipped (the old behaviour could sit
+//! in NVRTC for minutes with no output). The winner is stored in the on-disk
+//! cache keyed by the build and the candidate list, so the next process skips
+//! the suite entirely; `AUTORUST_AUTOTUNE_REFRESH=1` re-measures, and
+//! `AUTORUST_AUTOTUNE=0` keeps the plain priority pick without measuring.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::dtype;
 use crate::engine::session::Session;
@@ -188,22 +197,31 @@ pub fn benchmark_device(device: &str) -> Option<f64> {
     benchmark_cases(device).map(|cases| cases.iter().map(|c| c.millis).sum())
 }
 
-/// Benchmark every available backend and return the results, fastest first.
+/// The devices the suite may measure, in priority order.
 ///
-/// Silent; [`select_fastest_device`] is the printing variant. Candidates can be
-/// restricted with `AUTORUST_AUTOTUNE_DEVICES=METAL,RAYON`.
-pub fn rank_devices() -> Vec<DeviceBenchmark> {
+/// `AUTORUST_AUTOTUNE_DEVICES=METAL,RAYON` restricts the candidates; a bare
+/// `CL` means every CL device, while `CL:1` means just that one.
+pub fn candidate_devices() -> Vec<String> {
     let wanted = wanted_devices();
-    let mut ranked: Vec<DeviceBenchmark> = available_devices()
+    available_devices()
         .into_iter()
-        // `AUTORUST_AUTOTUNE_DEVICES=CL` means every CL device; `CL:1` means
-        // just that one.
         .filter(|d| {
             wanted.as_ref().is_none_or(|w| {
                 w.iter()
                     .any(|x| x == d || d.split_once(':').is_some_and(|(base, _)| x == base))
             })
         })
+        .collect()
+}
+
+/// Benchmark every available backend and return the results, fastest first.
+///
+/// Silent and unbounded; [`select_fastest_device`] is the printing, bounded
+/// variant. Candidates can be restricted with
+/// `AUTORUST_AUTOTUNE_DEVICES=METAL,RAYON`.
+pub fn rank_devices() -> Vec<DeviceBenchmark> {
+    let mut ranked: Vec<DeviceBenchmark> = candidate_devices()
+        .into_iter()
         .filter_map(|device| {
             let cases = benchmark_cases(&device)?;
             let millis = cases.iter().map(|c| c.millis).sum();
@@ -222,21 +240,144 @@ pub fn rank_devices() -> Vec<DeviceBenchmark> {
 /// default device (used by tensor creation when no device is given) to the
 /// fastest one. Returns the chosen name.
 ///
-/// If no backend can complete the suite, the existing priority pick is kept
-/// (`CUDA → METAL → CL → RUST → CC → RAYON → INTERP`). `AUTORUST_AUTOTUNE_QUIET=1`
-/// suppresses the summary line.
+/// The run is bounded (see the module docs) and its winner is cached on disk,
+/// so a second process does not repeat the suite. If no backend can complete
+/// the suite, the existing priority pick is kept
+/// (`CUDA → METAL → CL → RUST → CC → RAYON → INTERP`).
+/// `AUTORUST_AUTOTUNE_QUIET=1` suppresses the progress and summary lines.
 pub fn select_fastest_device() -> String {
-    let ranked = rank_devices();
+    let quiet = crate::helpers::env::get("AUTORUST_AUTOTUNE_QUIET").is_some();
+    if crate::helpers::env::get("AUTORUST_AUTOTUNE").as_deref() == Some("0") {
+        let pick = crate::tensor::creation::pick_available_device();
+        if !quiet {
+            eprintln!("autotune: disabled; keeping {pick}");
+        }
+        crate::tensor::creation::set_default_device(&pick);
+        return pick;
+    }
+    let candidates = candidate_devices();
+    if candidates.is_empty() {
+        let pick = crate::tensor::creation::pick_available_device();
+        if !quiet {
+            eprintln!("autotune: no benchmarkable backend; keeping {pick}");
+        }
+        crate::tensor::creation::set_default_device(&pick);
+        return pick;
+    }
+    let key = autotune_cache_key(&candidates);
+    if crate::helpers::env::get("AUTORUST_AUTOTUNE_REFRESH").is_none()
+        && let Some(cached) = crate::engine::disk_cache::get("autotune", &key)
+        && candidates.iter().any(|d| d == cached.trim())
+    {
+        let cached = cached.trim().to_string();
+        if !quiet {
+            eprintln!("autotune: {cached} (cached)");
+        }
+        crate::tensor::creation::set_default_device(&cached);
+        return cached;
+    }
+    let total = Duration::from_millis(env_ms("AUTORUST_AUTOTUNE_TIMEOUT_MS", 120_000));
+    let per_device =
+        Duration::from_millis(env_ms("AUTORUST_AUTOTUNE_DEVICE_TIMEOUT_MS", 60_000));
+    if !quiet {
+        eprintln!(
+            "autotune: benchmarking {} ({}s/device, {}s total)",
+            candidates.join(", "),
+            per_device.as_secs(),
+            total.as_secs()
+        );
+    }
+    let deadline = Instant::now() + total;
+    let mut ranked: Vec<DeviceBenchmark> = Vec::new();
+    for device in &candidates {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            if !quiet {
+                eprintln!("autotune: total budget exhausted; skipping the rest");
+            }
+            break;
+        }
+        let budget = remaining.min(per_device);
+        if !quiet {
+            eprintln!("autotune: benchmarking {device} ...");
+        }
+        let Some(cases) = benchmark_bounded(device, budget) else {
+            continue;
+        };
+        let millis = cases.iter().map(|c| c.millis).sum();
+        ranked.push(DeviceBenchmark {
+            device: device.clone(),
+            millis,
+            cases,
+        });
+    }
+    ranked.sort_by(|a, b| a.millis.total_cmp(&b.millis));
     let chosen = match ranked.first() {
         Some(best) => best.device.clone(),
         None => crate::tensor::creation::pick_available_device(),
     };
-    if crate::helpers::env::get("AUTORUST_AUTOTUNE_QUIET").is_none() && !ranked.is_empty() {
-        let table: Vec<String> = ranked.iter().map(fmt_entry).collect();
-        eprintln!("autotune: {} -> {chosen}", table.join(", "));
+    if !ranked.is_empty() {
+        if !quiet {
+            let table: Vec<String> = ranked.iter().map(fmt_entry).collect();
+            eprintln!("autotune: {} -> {chosen}", table.join(", "));
+        }
+        crate::engine::disk_cache::put("autotune", &key, &chosen);
     }
     crate::tensor::creation::set_default_device(&chosen);
     chosen
+}
+
+/// `AUTORUST_AUTOTUNE_*` millisecond budgets.
+fn env_ms(name: &str, default: u64) -> u64 {
+    crate::helpers::env::get(name)
+        .and_then(|s| s.parse().ok())
+        .filter(|v: &u64| *v > 0)
+        .unwrap_or(default)
+}
+
+/// Run one device's suite in a worker so a hung compiler cannot stall the
+/// process past `budget`. A timed-out worker is left running: the selection is
+/// one-shot at startup, and interrupting NVRTC is not possible.
+fn benchmark_bounded(device: &str, budget: Duration) -> Option<Vec<Case>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let name = device.to_string();
+    let spawned = std::thread::Builder::new()
+        .name(format!("autotune:{name}"))
+        .spawn(move || {
+            let _ = tx.send(benchmark_cases(&name));
+        });
+    if spawned.is_err() {
+        return benchmark_cases(device);
+    }
+    match rx.recv_timeout(budget) {
+        Ok(cases) => cases,
+        Err(_) => {
+            if crate::helpers::env::get("AUTORUST_AUTOTUNE_QUIET").is_none() {
+                eprintln!(
+                    "autotune: {device} did not finish within {}s; skipping",
+                    budget.as_secs()
+                );
+            }
+            None
+        }
+    }
+}
+
+/// Disk-cache key for a measured winner: the build plus the candidate list.
+fn autotune_cache_key(candidates: &[String]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut h);
+    if let Ok(exe) = std::env::current_exe()
+        && let Ok(md) = std::fs::metadata(&exe)
+    {
+        md.len().hash(&mut h);
+        if let Ok(t) = md.modified() {
+            t.hash(&mut h);
+        }
+    }
+    candidates.hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 fn fmt_entry(b: &DeviceBenchmark) -> String {
@@ -466,4 +607,21 @@ fn softmax_row(x: &[f32], cols: usize, row: usize) -> Vec<f32> {
     let exps: Vec<f32> = src.iter().map(|v| (v - mx).exp()).collect();
     let sum: f32 = exps.iter().sum();
     exps.iter().map(|e| e / sum).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The winner cache must be stable for one candidate list and distinct for
+    /// a different one (otherwise a cached CUDA pick could be served for a
+    /// RAYON-only run).
+    #[test]
+    fn cache_key_identifies_the_candidate_list() {
+        let a = autotune_cache_key(&["CUDA".to_string(), "RAYON".to_string()]);
+        let b = autotune_cache_key(&["CUDA".to_string(), "RAYON".to_string()]);
+        let c = autotune_cache_key(&["RAYON".to_string()]);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
 }
