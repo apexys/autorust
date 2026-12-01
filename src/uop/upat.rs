@@ -1341,7 +1341,7 @@ pub fn opset_single(set: &[Ops]) -> Vec<Ops> {
 
 /// Compare `a` and `b` by `tuplize` order (Python's tuple ordering for commutative flips).
 pub fn tuplize_lt(ctx: &UOpCtx, a: UopId, b: UopId) -> std::cmp::Ordering {
-    ctx.tuplize(&a).cmp(&ctx.tuplize(&b))
+    ctx.tuplize_cmp(&a, &b)
 }
 
 /// `bool` dtype membership used by several rules.

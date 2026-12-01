@@ -2249,13 +2249,74 @@ impl UOpCtx {
     }
 
     /// `x.tuplize()` — an Ord key mirroring Python's tuple for commutative flips.
-    pub fn tuplize(&self, id: &UopId) -> TupKey {
-        TupKey {
-            op: id.op as u16,
-            arg: arg_key(&id.arg),
-            dtype: DtKey::of(id.dtype),
-            srcs: id.srcs.iter().map(|s| self.tuplize(s)).collect(),
+    ///
+    /// The key is built **bottom-up with a memo and shared children**
+    /// (`Rc<TupKey>`). The obvious recursive version (upstream's
+    /// `tuple(op, arg, dtype, tuple(x.tuplize for x in src))`) expands the DAG
+    /// into a tree: on a graph where a node is consumed by two parents at every
+    /// level, the key has exponentially many copies of the shared subtrees. That
+    /// is invisible for small commuting operands but OOMs on a large sink-level
+    /// graph (a 4k-node sort/scatter graph took >50 GB in `tuplize`, see
+    /// §9.133). Sharing makes this linear in the reachable DAG, and the walk is
+    /// iterative so deep index chains cannot overflow the stack.
+    pub fn tuplize(&self, id: &UopId) -> Rc<TupKey> {
+        let mut memo: crate::uop::fasthash::FastMap<UopId, Rc<TupKey>> =
+            crate::uop::fasthash::FastMap::default();
+        self.tuplize_memo(id, &mut memo)
+    }
+
+    /// Compare two nodes by `tuplize` order, building both keys with **one**
+    /// shared memo.
+    ///
+    /// That memo is what keeps the comparison cheap: identical nodes map to the
+    /// same `Rc<TupKey>`, so `Ord` short-circuits at every shared subtree
+    /// instead of walking the same DAG-as-a-tree twice. Two separately-built
+    /// keys allocate different `Rc`s and the pointer shortcut never fires.
+    pub fn tuplize_cmp(&self, a: &UopId, b: &UopId) -> std::cmp::Ordering {
+        let mut memo: crate::uop::fasthash::FastMap<UopId, Rc<TupKey>> =
+            crate::uop::fasthash::FastMap::default();
+        let ka = self.tuplize_memo(a, &mut memo);
+        let kb = self.tuplize_memo(b, &mut memo);
+        ka.cmp(&kb)
+    }
+
+    /// Build one node's key into `memo` (iterative post-order, stops at nodes
+    /// that already have a key).
+    fn tuplize_memo(
+        &self,
+        id: &UopId,
+        memo: &mut crate::uop::fasthash::FastMap<UopId, Rc<TupKey>>,
+    ) -> Rc<TupKey> {
+        if let Some(k) = memo.get(id) {
+            return k.clone();
         }
+        let mut stack: Vec<(UopId, bool)> = vec![(id.clone(), false)];
+        while let Some((n, expanded)) = stack.pop() {
+            if memo.contains_key(&n) {
+                continue;
+            }
+            if expanded {
+                let key = Rc::new(TupKey {
+                    op: n.op as u16,
+                    arg: arg_key(&n.arg),
+                    dtype: DtKey::of(n.dtype),
+                    srcs: n
+                        .srcs
+                        .iter()
+                        .map(|s| memo.get(s).expect("child key built first").clone())
+                        .collect(),
+                });
+                memo.insert(n, key);
+                continue;
+            }
+            stack.push((n.clone(), true));
+            for s in n.srcs.iter().rev() {
+                if !memo.contains_key(s) {
+                    stack.push((s.clone(), false));
+                }
+            }
+        }
+        memo.get(id).expect("key built").clone()
     }
 }
 
@@ -2263,12 +2324,47 @@ impl UOpCtx {
 /// tuple semantics: `Ops` values, then `arg` (Python `Any` compared with
 /// `<`: ParamArg is `order=True`, DType is `(priority,bitsize,name,fmt)`,
 /// floats compare numerically, bools are ints), then dtype, then srcs.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug)]
 pub struct TupKey {
     op: u16,
     arg: ArgKey,
     dtype: DtKey,
-    srcs: Vec<TupKey>,
+    srcs: Vec<Rc<TupKey>>,
+}
+
+impl PartialEq for TupKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+impl Eq for TupKey {}
+
+impl PartialOrd for TupKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TupKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.op
+            .cmp(&other.op)
+            .then_with(|| self.arg.cmp(&other.arg))
+            .then_with(|| self.dtype.cmp(&other.dtype))
+            .then_with(|| {
+                for (a, b) in self.srcs.iter().zip(other.srcs.iter()) {
+                    // Shared subtrees have equal keys by construction.
+                    if Rc::ptr_eq(a, b) {
+                        continue;
+                    }
+                    match a.cmp(b) {
+                        std::cmp::Ordering::Equal => {}
+                        o => return o,
+                    }
+                }
+                self.srcs.len().cmp(&other.srcs.len())
+            })
+    }
 }
 
 /// Numeric key consistent with Python's cross-type numeric `<` over
@@ -2870,5 +2966,47 @@ impl UOpCtx {
         let mut all = vec![body];
         all.extend(srcs);
         self.uop(Ops::Call, None, all, arg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `tuplize` must be linear in the reachable DAG. The recursive version
+    /// expands shared nodes once per parent, so a 40-level "double the input"
+    /// chain is a 2^40-node tuple. This must return immediately.
+    #[test]
+    fn tuplize_is_linear_on_shared_dags() {
+        let mut ctx = UOpCtx::new();
+        let mut x = ctx.cint(1);
+        for _ in 0..48 {
+            let sq = ctx.mul(x.clone(), x.clone());
+            x = ctx.add(sq, x);
+        }
+        let key = ctx.tuplize(&x);
+        assert_eq!(key.op, Ops::Add as u16);
+    }
+
+    /// The key order must stay a total order with the shared-children
+    /// representation (the commutative flip relies on it).
+    #[test]
+    fn tuplize_order_is_total() {
+        let mut ctx = UOpCtx::new();
+        let one = ctx.cint(1);
+        let two = ctx.cint(2);
+        let a = ctx.add(one.clone(), two.clone());
+        let b = ctx.add(two.clone(), one.clone());
+        let c = ctx.mul(one, two);
+        let ka = ctx.tuplize(&a);
+        let kb = ctx.tuplize(&b);
+        let kc = ctx.tuplize(&c);
+        assert_eq!(ka.cmp(&ka), std::cmp::Ordering::Equal);
+        assert_ne!(ka.cmp(&kb), std::cmp::Ordering::Equal); // src order matters
+        assert_eq!(
+            ka.cmp(&kc),
+            kc.cmp(&ka).reverse(),
+            "comparison must be antisymmetric"
+        );
     }
 }

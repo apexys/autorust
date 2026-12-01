@@ -702,8 +702,9 @@ fn pm_commutative_inner() -> PatternMatcher {
             if srcs.len() != 2 {
                 return None;
             }
-            let (a, b) = (ctx.tuplize(&srcs[0]), ctx.tuplize(&srcs[1]));
-            if b < a && !(a < b) {
+            // One shared memo for both keys: separately-built keys do not share
+            // `Rc`s, so the ordering walk degenerates on a shared DAG.
+            if ctx.tuplize_cmp(&srcs[1], &srcs[0]) == std::cmp::Ordering::Less {
                 let (_, d, _, _, _) = ctx.snapshot(&x);
                 Some(ctx.replace(
                     &x,
