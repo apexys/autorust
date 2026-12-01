@@ -185,6 +185,17 @@ pub struct Buffer {
     pub offset: usize,
 }
 
+impl std::fmt::Debug for Buffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Buffer")
+            .field("device", &self.device())
+            .field("size", &self.size)
+            .field("dtype", &self.dtype)
+            .field("offset", &self.offset)
+            .finish()
+    }
+}
+
 impl Buffer {
     /// `Buffer(device, size, dtype)` — a fresh base.
     pub fn new_base(device: &str, size: usize, dtype: DTypeId) -> Buffer {
@@ -395,6 +406,14 @@ pub fn buffer_of(ctx: &mut UOpCtx, t: &mut BufTable, u: UopId) -> Buffer {
             if let Some(b) = t.views.get(&u.id()).and_then(|v| v.upgrade()) {
                 return b;
             }
+            // A buffer leaf realized by an earlier session carries its storage on
+            // the node (tinygrad's global `buffers`). Re-alias it here instead of
+            // allocating a fresh base: the kernel that produced it will not run
+            // again, so a new base would stay uninitialized.
+            if let Some(b) = u.realized_buffer.borrow().clone() {
+                t.views.insert(u.id(), WeakBuffer::of(&b));
+                return b;
+            }
             let pa: crate::uop::arg::ParamArg = match ctx.arg_of(&u) {
                 Arg::Param(p) => p.clone(),
                 other => panic!("TGERR: BUFFER arg {other:?}"),
@@ -430,6 +449,12 @@ pub fn buffer_of(ctx: &mut UOpCtx, t: &mut BufTable, u: UopId) -> Buffer {
                 dtype: dt,
                 offset: 0,
             };
+            if u.node.initial_data.borrow().is_some() {
+                // Immutable data tensors (weights, inputs from `from_slice`) keep
+                // their allocation on the node so later sessions reuse it instead
+                // of re-uploading on every realize/prune cycle.
+                *u.realized_buffer.borrow_mut() = Some(b.clone());
+            }
             t.bases.insert(u.id(), base);
             t.views.insert(u.id(), WeakBuffer::of(&b));
             b

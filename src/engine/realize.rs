@@ -1368,6 +1368,10 @@ pub(crate) fn buffer_leaf(
     let buf =
         crate::tensor::creation::new_buffer(ctx, &dev, crate::uop::sint::SVal::I(numel), dt, None);
     t.alias(buf.id(), b);
+    // tinygrad's process-global `buffers` table: keep the allocation reachable
+    // from the buffer leaf so another session can alias it instead of creating
+    // an uninitialized base for the same uop id.
+    *buf.realized_buffer.borrow_mut() = Some(b.clone());
     crate::tensor::movement::reshape(ctx, buf, &shape)
 }
 

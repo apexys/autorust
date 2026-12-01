@@ -105,6 +105,12 @@ pub struct Node {
     /// `Buffer(opaque=...)`). Lives with the node, so it is freed when the
     /// buffer is, instead of leaking in a ctx-wide side table.
     pub initial_data: RefCell<Option<Rc<RefCell<Vec<u8>>>>>,
+    /// Storage attached to a realized BUFFER leaf (tinygrad keeps this in the
+    /// process-global `buffers` dict). Holding it on the node makes a realized
+    /// tensor usable from any [`crate::engine::session::Session`], not just the
+    /// one that allocated it: `buffer_of` re-aliases this allocation instead of
+    /// handing out a fresh, uninitialized base.
+    pub realized_buffer: RefCell<Option<crate::runtime::buffer::Buffer>>,
     /// Autograd gradient attached to this node (tinygrad `Tensor.grad`). Stored
     /// on the node (interior-mutable) so it dies with the graph rather than
     /// growing a ctx-wide map; the value is a strong handle so the gradient
@@ -265,6 +271,7 @@ impl Graph {
             range_c: RefCell::new(None),
             addrspace_c: RefCell::new(None),
             initial_data: RefCell::new(None),
+            realized_buffer: RefCell::new(None),
             grad: RefCell::new(None),
             conv: RefCell::new(None),
         });
