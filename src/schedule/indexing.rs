@@ -14,7 +14,7 @@ use crate::uop::ops::{Ops, group};
 use crate::uop::range::AxisType;
 use crate::uop::sint::{SInt, SVal};
 use crate::uop::sym::symbolic;
-use crate::uop::upat::{CtxVal, PatternMatcher, RuleFn, UPat, graph_rewrite, r_ctx, r_dev, r_idx};
+use crate::uop::upat::{CtxVal, PatternMatcher, RuleFn, UPat, graph_rewrite, r_dev, r_idx};
 
 /// `ALWAYS_CONTIGUOUS` (indexing.py:24).
 pub fn is_always_contiguous(op: Ops) -> bool {
@@ -802,53 +802,6 @@ fn remove_movement_op_after_rangeify(
         return Some(ctx.srcs(&x)[0].clone());
     }
     None
-}
-
-/// Add to every kernel-root `END(STORE)` the loop ranges of its store that it
-/// does not end yet.
-///
-/// `create_bufferize_and_index_srcs` ends the store's own out ranges before the
-/// store's sources are rangeified, so a realized interior node (a contraction
-/// staged under an elementwise epilogue) can contribute loop ranges that the
-/// END never sees. `split_store` rejects such an END ("open ranges"), leaving
-/// the kernel unformed; closing them makes the store a proper kernel that the
-/// splitter can callify.
-pub fn close_store_ends() -> PatternMatcher {
-    static PM: crate::uop::upat::PmSlot = crate::uop::upat::PmSlot::new();
-    PM.get_or_init(|| {
-        PatternMatcher::new(vec![(
-            UPat::ops1(Ops::End).with_src_any_len(true).named("e"),
-            r_ctx(|ctx, st| {
-                let e = crate::uop::sym::sget(st, "e");
-                let srcs = ctx.srcs(&e).to_vec();
-                if ctx.op_of(&srcs[0]) != Ops::Store {
-                    return None;
-                }
-                let mut ended: Vec<UopId> = srcs[1..].to_vec();
-                let mut changed = false;
-                for r in ctx.ranges(&srcs[0]).to_vec() {
-                    if ctx.op_of(&r) == Ops::Range && !ended.contains(&r) {
-                        ended.push(r);
-                        changed = true;
-                    }
-                }
-                if !changed {
-                    return None;
-                }
-                ended.sort_by_key(|r| AxisType::range_axis_id(ctx, r.clone()));
-                let mut new_srcs = vec![srcs[0].clone()];
-                new_srcs.extend(ended);
-                Some(ctx.uop_tag(
-                    Ops::End,
-                    Some(crate::dtype::VOID),
-                    new_srcs,
-                    Arg::None,
-                    ctx.tag_of(&e).clone(),
-                ))
-            }),
-        )])
-    })
-    .clone()
 }
 
 /// `pm_apply_rangeify` (indexing.py:134).
