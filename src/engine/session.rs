@@ -20,17 +20,22 @@
 //! let v2 = b.to_list::<f32>(&mut ctx, &mut sess);
 //! ```
 //!
-//! Scope/correctness: `buffers` is keyed by uop id, so a session's `buffers` is
-//! only valid for the `UOpCtx` whose ids it was populated from (reuse a session
-//! with its own ctx, or reset `buffers` when starting a new arena). `cache` is
-//! keyed by a **content hash of the AST**, so it is safe to share across arenas /
-//! graph rebuilds (that is what makes compiled kernels survive a fresh `UOpCtx`).
+//! Scope/correctness: `buffers` is keyed by uop id, so the table itself is only
+//! valid for the `UOpCtx` whose ids populated it (reuse a session with its own
+//! ctx, or reset `buffers` when starting a new arena). The *storage* is not
+//! trapped in the session, though: tinygrad's `buffers` dict is process-global,
+//! and the port attaches the allocation to the buffer uop node
+//! (`Node::realized_buffer`), so a graph built from an already realized tensor
+//! can be read from a fresh `Session` without reallocating or rereading
+//! uninitialized memory. `cache` is keyed by a **content hash of the AST**, so it
+//! is safe to share across arenas / graph rebuilds (that is what makes compiled
+//! kernels survive a fresh `UOpCtx`).
 //!
 //! There is deliberately no realized-tensor memo here: that lives on the
-//! [`Tensor`](crate::tensor::Tensor) itself (its shared buffer cell), matching
-//! tinygrad's per-tensor `Tensor.realized`. Keeping a session-wide map keyed by
-//! uop would pin every step's graph in a training loop (each step builds fresh
-//! derived uops), which is exactly the unbounded growth the in-place loop fixes.
+//! [`Tensor`](crate::tensor::Tensor) itself (its shared buffer cell) and on the
+//! realized buffer node. Keeping a session-wide map keyed by uop would pin
+//! every step's graph in a training loop (each step builds fresh derived uops),
+//! which is exactly the unbounded growth the in-place loop fixes.
 
 use std::collections::HashMap;
 
@@ -43,6 +48,8 @@ use crate::uop::graph::UopId;
 #[derive(Default)]
 pub struct Session {
     /// The engine `buffers` dict (see module docs for the id-scoping caveat).
+    /// Realized allocations are additionally owned by their buffer nodes, so a
+    /// fresh session aliases them instead of allocating blank storage.
     pub buffers: BufTable,
     /// Compiled-program cache, keyed by AST content (safe across arenas).
     pub cache: ProgCache,
