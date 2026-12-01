@@ -41,8 +41,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ranges now qualify; such kernels fall back to the generic optimizer. Gate:
   `tests/reduce_multi_axis.rs` (host f64 reference; panicked before the fix).
 
+### Fixed
+
+- **Unbound symbolic variables no longer compute 0 on `INTERP` (2026-12-01).**
+  A named variable (`Tensor::variable(..., param=true)`) becomes a `PARAM` with
+  slot `-1`; the port has no `pm_number_params` and no `var_vals` binding, so it
+  reached codegen as an argument named `data-1_` (RUST/CL/CUDA reject the
+  kernel) and the reference interpreter silently read 0. Codegen now rejects it
+  with `TGERR: unbound symbolic variable … (slot -1)`.
+- **Compiled-program caches no longer pin arenas (2026-12-01).** The
+  session/process program caches stored `CompiledProg`, which bundled the
+  arena-local `PROGRAM` node with its `LINEAR`/`SOURCE`/`BINARY` children. A
+  cache hit had to re-intern a fresh node, and every entry kept the source, the
+  compiler payload and the whole linearized kernel AST of the arena that
+  compiled it alive — the process-wide cache (1024 entries) retained slices of
+  dead arenas. Split the arena-independent `ProgramArtifacts` (ProgramInfo,
+  elf, source, host) from the bound `CompiledProg { uop, artifacts }`; the
+  caches store only artifacts. The PROGRAM node's identity is now its
+  `(ProgramInfo, source hash)` tag, so no fake `SOURCE`/`BINARY` graph children
+  are needed. Gate: `tests/graph_lifetime.rs` (32 distinct compiles leave zero
+  live nodes; 48 before).
+- **`RANGE` nodes no longer cache a self-reference (2026-12-01).** A RANGE is
+  its own range, and caching that list on the node stored a strong handle to
+  itself (`Node.range_c -> Vec<UopId> -> node`), leaking every range ever
+  inspected once the graph was dropped. RANGE nodes are now computed on demand
+  (`{self} | self._ranges`, matching upstream) instead of memoized. The
+  `_apply_reshape` memo is also capped (it holds strong sink keys and
+  previously grew once per distinct shape forever).
+
 ### Changed
 
+- **`CompiledProg` split; `ProgCache` stores `ProgramArtifacts` (2026-12-01).**
+  `CompiledProg` is now `{ uop, artifacts }` and derefs to
+  `ProgramArtifacts { pi, elf, source, elf_key, host }`; `ProgCache::get`/
+  `insert` and the session/global caches take `Rc<ProgramArtifacts>`. Reading
+  `cp.pi`/`cp.elf` still works through `Deref`.
 - **Cache identity hardening (2026-12-01).** `Graph::content_key` now includes
   the node tag (codegen skips optimisation for tagged kernels and
   `decomp_dtype`/`mergeable` read tags, so two ASTs differing only in a tag

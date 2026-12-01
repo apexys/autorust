@@ -444,7 +444,7 @@ Rust pipeline (`src/codegen/pipeline.rs` `stages()`/`post_stages()`). ✅ = wire
 | 26 | casted consts `pm_casted_consts` | ✅ | walk |
 | 27 | add implicit barriers `pm_implicit_barriers` | ✅ | `pipeline::pm_implicit_barriers` (raw + WAR) |
 | 28 | add control flow `pm_add_control_flow` | ✅ | `pipeline::add_control_flow` (CFGContext) |
-| 29 | number params `pm_number_params` | ⬜ | param renumbering (corpus params already distinct) |
+| 29 | number params `pm_number_params` | ⬜ | buffer params are numbered by `debuf`; only unbound named PARAMs (slot `-1`) need it, and those are not supported end-to-end (§9.132 item 10) |
 
 **Remaining real gaps**: `get_late_rewrite_patterns`+`get_transcendental_patterns`
 (#23), then `pm_number_params` (#29). Descoped: images (#16), `multi_pm` (#1).
@@ -2553,10 +2553,11 @@ dot still runs and allocates on CUDA.
 the tensor's device (`Session::with_device`; `BufTable` uses it for `BUFFER`
 uops that carry no device), so a self-contained graph is scheduled on CUDA/CL
 instead of falling back to the CPU renderer. An already realized tensor only
-copies. A graph whose parameters were realized in **another** session cannot
-reconstruct their data in the temporary one (it would allocate empty
-replacements), so realize with that session first or use the JIT;
-`examples/gemm_bench` realizes in its persistent session.
+copies. A graph whose parameters were realized in **another** session used to
+lose their data in the temporary one (it allocated empty replacements); since
+§9.127 the allocation is attached to the buffer node, so `buffer_of` re-aliases
+it and the fresh session reads the real contents. `examples/gemm_bench` still
+realizes in its persistent session (it wants the compiled-program cache).
 `tests/fresh_device.rs` covers both paths.
 
 **Environment variables: one OS read per name.** Every env read in `src/` goes
@@ -6996,6 +6997,10 @@ Cached programs now re-intern with the rendered source as a child
 compiled bytes per call (they already live in `CompiledProg::elf`). Gate:
 `engine::realize::tests::cached_programs_keep_their_identity`.
 
+> Superseded by §9.132: the source is no longer a graph child. The PROGRAM node
+> has no children and its interning `tag` is the source hash
+> (`ProgramArtifacts`/`bind_program`); the property and the gate are unchanged.
+
 Downstream checks: ClusterFun `rayon_repro` at `BATCH=8 SIZE=448 JIT=1`
 completes (3,571 MB, matching CUDA: checksum 4.6636 vs 4.6653, head within
 5e-4); `BATCH=1 SIZE=448 JIT=0` stays at 896 MB (was killed by an 8 GB cgroup /
@@ -7200,3 +7205,157 @@ a forced generated 256x256x256 CUDA GEMM (`AUTORUST_GEMM=0 USE_TC=0`) still
 prints `m=256 n=256` and applies `LOCAL 8/256` + `UPCAST 4`. Gate:
 `tests/reduce_multi_axis.rs` (panicked before the change; now matches a host
 f64 reference within 2e-4).
+
+### 9.132 Structural review: tinygrad-shaped state, caches and pipelines (2026-12-01)
+
+A review of the architecture for leftover tinygrad assumptions. Four of them
+were real bugs and are fixed here; the rest are recorded with a recommendation
+and severity.
+
+**Fixed: cached programs pinned their arena.** `CompiledProg` bundled the
+arena-local `PROGRAM` uop with the artifacts, and the PROGRAM carried
+`LINEAR`/`SOURCE`/`BINARY` children (consumed by nothing — tinygrad's
+`Program` is an execution object there, while the port's executor uses
+`ProgramInfo`/`TinyElf`). The session and process caches therefore kept the
+rendered source, the compiler payload and the whole linearized kernel AST of
+the compiling arena alive; with the global cap of 1024, dead arenas stayed
+reachable for the process lifetime. Measured with 16 distinct compiles in one
+arena: 48 live nodes after the tensors were dropped.
+
+The split: `ProgramArtifacts { pi, elf, source, elf_key, host }` is what the
+caches store (no `UopId` at all), and `CompiledProg { uop, artifacts }` binds
+them to an arena. The PROGRAM node now has no children; its interning tag is
+the FNV-1a of the rendered source, which keeps the §9.127 property (two
+kernels with the same `ProgramInfo` but different code cannot collide) without
+carrying the source in the graph. `ProgramArtifacts` for host GEMMs uses the
+dispatch string as the source, so equal-name GEMMs stay distinct. Gate:
+`tests/graph_lifetime.rs` (32 distinct compiles, zero live nodes).
+
+**Fixed: `RANGE` cached itself.** `Graph::ranges` memoizes each node's range
+list on the node (`Node.range_c`). A RANGE is its own range, so the cached
+`Rc<Vec<UopId>>` contained a strong clone of the node — an `Rc` cycle that
+survived dropping the graph (7 stray Range/Const nodes for one tiny compile,
+growing with distinct shapes). RANGE nodes are no longer memoized: `ranges`
+computes `{self} | self._ranges` on demand, exactly like upstream's property.
+Note that the union with `_ranges` is load-bearing — a RANGE's `src` is its end
+expression and can itself contain ranges, so returning a bare `[self]` breaks
+reduce splitting (`tests/reduce_broadcast.rs::sibling_reductions_batched` was
+the gate that caught the first attempt). The `_apply_reshape` memo is now
+capped at 4096 entries and cleared on overflow: it holds strong sinks and
+previously retained one reshape subgraph per distinct shape forever (tinygrad's
+`functools.cache` relies on Python's GC). `UOpCtx::clear_derived_caches()`
+drops it explicitly. The lifetime gate above is zero without calling it.
+
+**Fixed (portability):** the disk-cache fallback path was hardcoded to
+`/tmp/opencode/autorust-cache` and the MNIST examples defaulted to
+`/tmp/opencode/mnist`; both now use `std::env::temp_dir()`.
+
+**Fixed: an unbound symbolic variable computed 0 on INTERP.** `debuf` mirrors
+tinygrad and turns a named variable into `PARAM(slot = -1)`; upstream then
+numbers those in `pm_number_params` and binds them through `var_vals`. The port
+has neither, so `Tensor::variable(..., param=true)` used in arithmetic produced
+a kernel argument named `data-1_` (rejected by RUST/CL/CUDA) and, on the
+reference interpreter, a silent 0 for every element. `program_info_from_sink`
+now panics with `TGERR: unbound symbolic variable … (slot -1)`; the underlying
+`bind`/`var_vals` feature is still absent (finding 10).
+
+**Open findings, in priority order.**
+
+1. **Gradients form an `Rc` cycle (medium; user-visible when `zero_grad` is
+   skipped).** `Node.grad` holds the VJP expression strongly, and the VJP often
+   references the op's output, which references the target (`d(exp) = g*y`).
+   Dropping a graph after `backward()` without `clear_grad`/`zero_grad` leaves
+   the whole step alive: measured 16 live nodes after dropping a two-op graph,
+   zero after `clear_grad`. Python's GC handles this; `Rc` cannot. Options:
+   move `.grad` to the `Tensor` object (tinygrad's actual semantics; a `Tensor`
+   cell shared by clones, so dropping the handle releases the gradient), or
+   keep an arena-owned table with an explicit lifetime (then `zero_grad` or
+   `clear_derived_caches` is required). The tests currently attach gradients by
+   uop (`UOpCtx::set_grad`), so the first option needs a small test/API update.
+2. **Pipeline order diverges from upstream (medium; the instrument behind
+   §9.127 and `close_store_ends`).** `pm_reduce_simplify` and
+   `pm_const_buffer_folding` run *after* `split_kernels`, while upstream runs
+   them at the sink with `symbolic`/`pm_remove_bufferize`, before
+   `pm_add_buffers`. Running reduce simplification on kernel-local graphs is
+   what let a staged-reduce bookkeeping bug turn into `attempting multiple
+   stores`. Separately, `close_store_ends` exists because the bufferize rule
+   builds ENDs from the pre-rewrite value, and `stage_reduce_prologue` exists
+   because the generic staging cannot express a contraction operand inside a
+   reduce body. Recommendation: restore the upstream order and make END ranges
+   derive from the final store value, then re-run the gates; this should delete
+   one pass and one class of bug.
+3. **`pm_limit_bufs` is not ported (medium; Metal/VK fusion budget).**
+   `budget_realizations` is a leaf-buffer heuristic with a 2/3 headroom guess
+   (`indexing.rs:1381`), and `get_kernel_graph` re-runs the *whole* rangeify up
+   to three times with a tighter budget when a kernel still exceeds the device
+   limit (`rangeify.rs:2050-2063`). The comment at `indexing.rs:1697` says
+   "tinygrad has no equivalent pass", but upstream's `pm_limit_bufs` is exactly
+   that pass: one rewrite that splits a single elementwise source when a node's
+   buffer set exceeds `MAX_KERNEL_BUFFERS-1` (`rangeify.py:353-382`, run at
+   `:600`). Porting it verbatim removes the heuristic and the re-runs (and
+   avoids over-realization on devices with a limit).
+4. **Two sources of configuration (medium).** `UOpCtx::new` copies
+   `settings::global()` (`uop/ctx.rs:70,92`), and most of the pipeline honors
+   the copy (`codegen/postrange.rs`, `schedule/host_gemm.rs`,
+   `tensor/mod.rs:2337`, and the render key at `engine/realize.rs:560`). But
+   several decisions re-read the process global instead, so a per-`Ctx`
+   override is half-applied: `codegen/pipeline.rs:1382` (BEAM width),
+   `models/flash_attention.rs:722` and `models/vit.rs:122` (attention kind),
+   `runtime/ops_cl.rs:413` / `ops_clang.rs:106` (math mode),
+   `runtime/cublas.rs:546` (`allow_tf32`), `runtime/cpu_gemm.rs:97` (tile).
+   Either thread `&Settings` through those seams or declare settings
+   process-global and drop the per-`Ctx` claim.
+5. **`BufTable` is arena-scoped state owned by `Session` (medium).** Its keys
+   are arena uop ids, while `Session` also holds the deliberately
+   arena-independent `ProgCache`; the module docs have to warn that a session
+   may not be reused across arenas. Moving the buffer table to `Ctx` (the arena
+   owns storage and views) leaves `Session` as “caches + JIT + var vals”, which
+   matches the lifetimes. The node-attached realized buffer stays as the
+   storage registry.
+6. **`CtxVal` is a dynamically typed rewrite context (low/medium).** Eleven
+   variants (`Idx`, `La`, `Al`, `Ca`, …) with accessor panics: a pattern matcher
+   and the context it requires are paired only by convention. A generic
+   `graph_rewrite<C>` (or per-pass typed context) would turn those panics into
+   compile errors. Mechanical but wide.
+7. **`HostGemm` re-derives the contraction from lowered index math (low/medium
+   fragility).** The graph-level `dot`/`conv2d` shape is expanded before
+   scheduling, then `host_gemm::extract` recovers an affine GEMM from the
+   index expressions (hence the documented `b-index-not-affine` rejects). A
+   contraction descriptor carried from the front-end (like `ConvMeta`) would be
+   more robust and could cover the staged non-affine operands.
+8. **Freeze duplicates the executor (low; drift risk).** `freeze::Step` and
+   `engine` both describe kernel/copy/GEMM steps, and `HostGemm` has two codecs
+   (`to_data` for runtime, `to_rust_literal` for AOT) that already drifted once
+   (§9.126). A single `Step` IR and one descriptor codec would remove the
+   duplicate and the drift surface.
+9. **Stringly-typed devices and retained multi-device paths (low).** ~17
+   `starts_with("CUDA")`-style checks decide fast paths; `DeviceSpec::Multi`,
+   `MSTACK`/`MSELECT`/`ALLREDUCE`/`UNSHARD` and the missing `multi_pm` are
+   carried for a single-device port. A `DeviceKind` + capabilities would
+   consolidate dispatch; the multi-device ops should stay only where the Python
+   bridge needs them to round-trip. `Pyliteral`/`RewriteError` are the same
+   kind of parity residue.
+10. **Named symbolic variables are unbound in the port (low; public API
+    footgun — the silent-wrong-answer half is fixed).**
+    `pm_number_params` is listed as a codegen gap, but it is only needed for
+    PARAMs with slot `-1`, and `debuf` already numbers buffer params per kernel
+    (`rangeify.rs:1643`). The one producer of slot `-1` is `Tensor::variable(..,
+    param=true)` (`uop/ctx.rs:218`); there is no `bind` and no `var_vals`
+    support ("corpus is concrete", `schedule/sched.rs:384`). Using such a var in
+    arithmetic used to leak through as `p-1`, which rendered an uncompilable
+    argument (`data-1_`) on RUST/CL/CUDA and made **INTERP read 0**, a silently
+    wrong result on the reference backend. `program_info_from_sink` now rejects
+    an unresolved named `PARAM` with a `TGERR:` (gate:
+    `engine::realize::tests::unbound_symbolic_variable_is_rejected`). The
+    remaining work is the feature itself: slot numbering plus `bind`/`var_vals`,
+    or documenting `Tensor::variable(param=true)` as unsupported and removing
+    the `param` flag.
+11. **`Tensor.uop_cell` mutation is deliberate tinygrad semantics (note).**
+    A read replaces the handle's uop with its realized leaf, so later reads skip
+    fusion; that is faithful and documented, but it is the reason co-realization
+    is required for multi-output graphs. Value semantics would be a large
+    divergence; keep the contract documented instead.
+12. **`OnnxModel` owns its own `Ctx`/`Session` (note).** Inputs must come from
+    `OnnxModel::ctx`, so embedding an ONNX model inside a larger session forces
+    host copies. A `run_in(&mut Session, ...)` would compose better; the replay
+    plan and buffer aliasing need to be made explicit first.

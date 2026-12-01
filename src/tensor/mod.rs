@@ -210,8 +210,11 @@ impl AsCtx for &mut RefMut<'_, UOpCtx> {
 /// whose identity keeps its `UOp` (and, once realized, its buffer) alive. The Rust
 /// port models that explicitly: a `Tensor` is a **`Clone`** handle (not `Copy`)
 /// holding a strong [`UopId`] (`Rc<Node>`) plus an `Rc` realized-buffer cell
-/// shared by all clones. `grad` is tracked in `UOpCtx` keyed by `UopId`. Whether a
-/// tensor is a *trainable parameter* is a property of the `Module` tree
+/// shared by all clones. `grad` is attached to the arena node (`Node.grad`,
+/// tinygrad's `Tensor.grad`) and read/written through [`UOpCtx::grad`]; note that
+/// a VJP can reference the op's output, so the graph survives dropping the
+/// tensors until `clear_grad`/`zero_grad` breaks that cycle. Whether a tensor is
+/// a *trainable parameter* is a property of the `Module` tree
 /// (see [`nn::Module`]), not of the tensor.
 pub struct Tensor {
     /// The tensor's UOp, **shared by all clones**. tinygrad's `Tensor.uop()` is a

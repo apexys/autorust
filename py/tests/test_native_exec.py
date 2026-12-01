@@ -1,8 +1,8 @@
 """M6 native gate: full Rust-native realize (Python out of the loop).
 
 Runs each corpus program through the native engine — Tensor schedule ->
-memory plan -> to_program (PROGRAM/LINEAR/SOURCE/BINARY) -> device runtime
-(interpreter Program) -> buffer readback — and compares against real
+memory plan -> to_program (PROGRAM uop + ProgramInfo/TinyElf artifacts) ->
+device runtime -> buffer readback — and compares against real tinygrad's
 tinygrad's tolist(). Also asserts schedule_cache-style behavior: realizing
 the same tensor twice must not recompile (compiles == 1).
 """
