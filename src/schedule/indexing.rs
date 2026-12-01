@@ -574,22 +574,36 @@ fn stage_reduce_prologue(ictx: &mut IndexingContext, ctx: &mut UOpCtx, x: UopId)
     let (op, dt, mut srcs, arg, tag) = ctx.snapshot(&x);
     srcs[0] = nb.clone();
     let nx = ctx.uop_tag(op, Some(dt), srcs, arg, tag);
-    if let Some(rm) = ictx.range_map.get(&x).cloned() {
-        ictx.range_map.insert(nx.clone(), rm);
-    }
     // The rebuild changes the node id. Carry the realization decision and the
     // "keep this boundary" mark across, or `pm_remove_bufferize` inlines the
     // STAGE and the contraction is fused again (it sees only `non_removable`).
-    if let Some(rm) = ictx.realize_map.get(&x).cloned() {
-        ictx.realize_map.insert(nx.clone(), rm);
-    }
-    if ictx.non_removable.contains(&x) {
-        ictx.non_removable.insert(nx.clone());
-    }
-    if let Some(rm) = ictx.range_map.get(&body).cloned() {
-        ictx.range_map.insert(nb, rm);
-    }
+    carry_node_state(ictx, &x, &nx);
+    carry_node_state(ictx, &body, &nb);
     nx
+}
+
+/// Carry a rebuilt node's rangeify bookkeeping onto its replacement.
+///
+/// `pm_apply_rangeify` rewrites a node by rebuilding it with new srcs. The
+/// rebuilt node has a fresh id, so every per-node side table has to follow it:
+/// without the ranges the replacement loses its place in the index math, and
+/// without the realization decision a node that was meant to be materialized
+/// (because several consumers read it) silently becomes an inline expression
+/// again. The latter showed up as a wrong reduce: the body kept reading the
+/// *unrealized* node, whose index uses that node's own output ranges, so the
+/// reduce range no longer occurred in the body, `reduce_unparented` dropped the
+/// reduction, and codegen then produced one store per element of the reduced
+/// axis into the same address (the coalescer's "attempting multiple stores").
+fn carry_node_state(ictx: &mut IndexingContext, old: &UopId, new: &UopId) {
+    if let Some(rm) = ictx.range_map.get(old).cloned() {
+        ictx.range_map.insert(new.clone(), rm);
+    }
+    if let Some(Some(rm)) = ictx.realize_map.get(old).cloned() {
+        ictx.realize_map.insert(new.clone(), Some(rm));
+    }
+    if ictx.non_removable.contains(old) {
+        ictx.non_removable.insert(new.clone());
+    }
 }
 
 /// Descend the body's casts/movement chain to the `MUL` and replace a recorded
@@ -621,12 +635,8 @@ fn stage_prologue_in_body(ictx: &mut IndexingContext, ctx: &mut UOpCtx, u: UopId
         let (op, dt, mut srcs, arg, tag) = ctx.snapshot(&u);
         srcs[0] = ni.clone();
         let nu = ctx.uop_tag(op, Some(dt), srcs, arg, tag);
-        if let Some(rm) = ictx.range_map.get(&u).cloned() {
-            ictx.range_map.insert(nu.clone(), rm);
-        }
-        if let Some(rm) = ictx.range_map.get(&inner).cloned() {
-            ictx.range_map.insert(ni, rm);
-        }
+        carry_node_state(ictx, &u, &nu);
+        carry_node_state(ictx, &inner, &ni);
         return nu;
     }
     let srcs = ctx.srcs(&u).to_vec();
@@ -717,9 +727,7 @@ fn stage_prologue_in_body(ictx: &mut IndexingContext, ctx: &mut UOpCtx, u: UopId
     let (op, dt, mut new_srcs, arg, tag) = ctx.snapshot(&u);
     new_srcs[pos] = new_p;
     let nu = ctx.uop_tag(op, Some(dt), new_srcs, arg, tag);
-    if let Some(rm) = ictx.range_map.get(&u).cloned() {
-        ictx.range_map.insert(nu.clone(), rm);
-    }
+    carry_node_state(ictx, &u, &nu);
     nu
 }
 
@@ -1553,11 +1561,7 @@ fn realize_interior_contractions(
             .shape(x)
             .ok()
             .flatten()
-            .map(|s| {
-                s.iter()
-                    .map(|d| d.clone().as_i128_or_panic())
-                    .product::<i128>()
-            })
+            .map(|s| s.iter().map(|d| d.clone().as_i128_or_panic()).product::<i128>())
             .unwrap_or(i128::MAX);
         let macs = out_numel.saturating_mul(k);
         let Some((a, b)) = contraction_operands(ctx, x.clone()) else {

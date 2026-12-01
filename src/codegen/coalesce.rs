@@ -192,7 +192,15 @@ pub fn memory_coalescing(ctx: &mut UOpCtx, sink: UopId) -> UopId {
                     let mut datas = Vec::new();
                     for &g in &grp {
                         let us = offsets.get(&g).unwrap();
-                        assert!(us.len() == 1, "TGERR: attempting multiple stores");
+                        assert!(
+                            us.len() == 1,
+                            "TGERR: attempting multiple stores: {} stores at offset {g} of \
+                             {:?} {:?} (id {})",
+                            us.len(),
+                            ctx.op_of(buf),
+                            ctx.arg_of(buf),
+                            buf.id(),
+                        );
                         datas.push(ctx.srcs(&us[0])[1].clone());
                     }
                     let val = if datas.len() > 1 {
