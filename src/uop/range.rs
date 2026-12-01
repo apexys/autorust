@@ -284,6 +284,15 @@ impl UOpCtx {
     /// kernels: 275 calls × ~3200-node subtrees = 880k node visits, 632 ms of
     /// a 659 ms `split_kernels`. Walk post-order but **stop at cached nodes**.
     pub fn ranges(&mut self, id: &UopId) -> Rc<Vec<UopId>> {
+        // A RANGE is its own range, and its cached list would contain a strong
+        // clone of itself (`Node.range_c -> Vec<UopId> -> node`), an `Rc` cycle
+        // that leaked every range ever inspected once the graph was dropped.
+        // Compute it on demand instead — `{self} | self._ranges`, exactly like
+        // upstream's `ranges` property (whose `functools.cache` the Python GC
+        // cleans up). RANGE nodes are small, so the miss cost is negligible.
+        if id.op == Ops::Range {
+            return Rc::new(self.ranges_uncached(id));
+        }
         if let Some(Some(cached)) = id.range_c.borrow().clone() {
             return cached;
         }
@@ -297,8 +306,12 @@ impl UOpCtx {
                 continue;
             }
             if expanded {
-                let r = Rc::new(self.ranges_uncached(&n));
-                *n.range_c.borrow_mut() = Some(Some(r));
+                // RANGE roots return above; an interior RANGE must not cache a
+                // list that contains itself (see `ranges`).
+                if n.op != Ops::Range {
+                    let r = Rc::new(self.ranges_uncached(&n));
+                    *n.range_c.borrow_mut() = Some(Some(r));
+                }
                 IN_PROGRESS.with(|ip| {
                     let mut ip = ip.borrow_mut();
                     ip.retain(|&x| x != n.id());

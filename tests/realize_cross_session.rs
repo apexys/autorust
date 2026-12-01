@@ -67,3 +67,31 @@ fn parameter_read_from_another_session() {
         }
     }
 }
+
+/// The same guarantee through the `*_fresh` path, which builds a throwaway
+/// `Session` per read: a parameter realized elsewhere must still be aliased
+/// (the temporary session allocates only what the new graph needs).
+#[test]
+fn parameter_read_through_fresh_session() {
+    let ctx = Ctx::new();
+    let w = Tensor::from_slice(&ctx, &vals(12, 1.0), None, None).reshape([3, 4]);
+    let x = Tensor::from_slice(&ctx, &vals(8, 0.0), None, None).reshape([2, 4]);
+    let mut s1 = Session::new();
+    let w_host = w.to_list::<f32>(&mut s1);
+    let y = x.dot(&w.transpose(0, 1)).relu();
+    let got = y.to_list_fresh::<f32>();
+    let xv = vals(8, 0.0);
+    for r in 0..2 {
+        for c in 0..3 {
+            let mut expect = 0.0f32;
+            for k in 0..4 {
+                expect += xv[r * 4 + k] * w_host[c * 4 + k];
+            }
+            assert!(
+                (got[r * 3 + c] - expect.max(0.0)).abs() < 1e-5,
+                "y[{r},{c}]={} expect {expect}",
+                got[r * 3 + c]
+            );
+        }
+    }
+}

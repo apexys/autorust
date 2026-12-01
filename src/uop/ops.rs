@@ -23,12 +23,21 @@ pub enum Ops {
     /// `Ops.CALL` — an opaque kernel invocation.
     Call = 7,
     /// `Ops.PROGRAM` — a renderer program node.
+    ///
+    /// Has no children in this port: the compiled artifacts live in
+    /// [`ProgramArtifacts`](crate::engine::realize::ProgramArtifacts) and the
+    /// node's identity tag is a hash of the rendered source.
     Program = 8,
     /// `Ops.LINEAR` — a list of UOps forming a linear program.
     Linear = 9,
     /// `Ops.SOURCE` — source code carried as a human-readable `str` arg.
+    ///
+    /// Unused by the port's own pipeline (a PROGRAM carries no children); kept
+    /// so graphs decoded from the Python bridge still round-trip.
     Source = 10,
     /// `Ops.BINARY` — compiled code carried as a bytes arg.
+    ///
+    /// Unused by the port's own pipeline (see [`Ops::Source`]).
     Binary = 11,
     /// `Ops.SINK` — the kernel root that collects the values to compute.
     Sink = 12,

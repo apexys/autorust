@@ -1004,6 +1004,15 @@ fn apply_reshape(
     )
     .unwrap_or_else(|e| panic!("TGERR: reshape rewrite: {e}"));
     let ret = ctx.srcs(&out).to_vec();
+    // The memo is keyed by interned sinks and holds them strongly. tinygrad
+    // relies on Python's GC and an unbounded `functools.cache` here; a
+    // long-lived Rust context scheduling input-dependent shapes would pin one
+    // reshape subgraph per distinct shape forever. Bound it; the memo is a pure
+    // optimization, so clearing on overflow is always correct.
+    const RESHAPE_CACHE_MAX: usize = 4096;
+    if ctx.reshape_cache.len() >= RESHAPE_CACHE_MAX {
+        ctx.reshape_cache.clear();
+    }
     ctx.reshape_cache.insert(sink, ret.clone());
     ret
 }

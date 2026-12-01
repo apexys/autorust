@@ -160,6 +160,19 @@ pub fn program_info_from_sink(ctx: &mut UOpCtx, sink: UopId) -> ProgramInfo {
                 let Arg::Param(p) = ctx.arg_of(u) else {
                     continue;
                 };
+                // Slot `-1` is a named symbolic variable (`UOpCtx::variable`)
+                // that never got a kernel slot. tinygrad numbers these in
+                // `pm_number_params` and binds them through `var_vals`; the port
+                // has neither, so letting one through used to emit an invalid
+                // argument (`data-1_`) and, worse, made the INTERP reference
+                // backend read 0. Fail loudly instead of silently computing the
+                // wrong tensor.
+                assert!(
+                    p.slot >= 0,
+                    "TGERR: unbound symbolic variable {:?} reached codegen (slot -1); \
+                     this build has no variable binding, substitute a constant first",
+                    p.name
+                );
                 if p.addrspace == Some(crate::dtype::AddrSpace::Alu) {
                     if !vars.contains(&p.slot) {
                         vars.push(p.slot);
@@ -226,35 +239,56 @@ pub fn program_info_from_sink(ctx: &mut UOpCtx, sink: UopId) -> ProgramInfo {
 
 // ---------------- to_program ----------------
 
-/// A lowered+compiled kernel: the PROGRAM uop, its ProgramInfo, and the elf.
-pub struct CompiledProg {
-    /// The PROGRAM uop that was lowered and compiled.
-    pub uop: UopId,
+/// Arena-independent artifacts of one compiled kernel.
+///
+/// This is what the session/process/disk caches store. It deliberately holds no
+/// [`UopId`]: a cached program that pointed into the arena that compiled it kept
+/// that arena's PROGRAM node, rendered source, compiler payload and the whole
+/// linearized kernel AST alive for the life of the cache (the global cache is
+/// process-wide and capped at 1024 entries), even after the arena was dropped.
+pub struct ProgramArtifacts {
     /// Its decoded [`ProgramInfo`].
     pub pi: ProgramInfo,
     /// The compiled artifact.
     pub elf: Rc<TinyElf>,
-    /// The rendered kernel source (the compiler input). Kept here because a
-    /// cache-hit re-interns the PROGRAM uop without its SOURCE child.
+    /// The rendered kernel source (the compiler input).
     pub source: String,
-    /// Content hash of [`CompiledProg::elf`]'s `lib`, computed once at compile
-    /// time. `Device::runtime` keys its program cache on this; recomputing it
-    /// per launch cost 0.22 ms (97% of a kernel launch) on the DA3 replay path.
+    /// Content hash of [`ProgramArtifacts::elf`]'s `lib`, computed once at
+    /// compile time. `Device::runtime` keys its program cache on this;
+    /// recomputing it per launch cost 0.22 ms (97% of a kernel launch) on the
+    /// DA3 replay path.
     pub elf_key: u64,
     /// Optional host-side operation (cuBLAS GEMM). When present the backend's
     /// `host_exec` dispatcher runs it instead of `elf`.
     pub host: Option<DataArg>,
 }
 
+/// A compiled kernel bound to the arena that consumes it: the CALLable PROGRAM
+/// node plus the shared, arena-independent artifacts.
+pub struct CompiledProg {
+    /// The PROGRAM uop that was lowered and compiled (arena-local).
+    pub uop: UopId,
+    /// The cached artifacts (shared with other arenas).
+    pub artifacts: Rc<ProgramArtifacts>,
+}
+
+impl std::ops::Deref for CompiledProg {
+    type Target = ProgramArtifacts;
+    fn deref(&self) -> &ProgramArtifacts {
+        &self.artifacts
+    }
+}
+
 /// `to_program_cache` — the JIT cache. Keyed by a **content hash of the AST
 /// DAG** (`Graph::content_key`, mirroring tinygrad `ast.key`), so compiled
 /// programs are reused across arena resets / graph rebuilds (we rebuild the
 /// front-end graph every realize but skip re-lowering/re-rendering/re-compiling
-/// on a hit). Stores **compiled code only** (`Rc<CompiledProg>`: source text,
-/// `Rc<TinyElf>`, `ProgramInfo`), never device buffers, so it can't hold VRAM.
-/// Optionally LRU-capped so it can't grow unbounded on dynamic-shape workloads.
+/// on a hit). Stores **arena-independent artifacts only** (`Rc<ProgramArtifacts>`:
+/// source text, `Rc<TinyElf>`, `ProgramInfo`), never device buffers and never
+/// `UopId`s, so it can't hold VRAM or pin a dead arena. Optionally LRU-capped so
+/// it can't grow unbounded on dynamic-shape workloads.
 pub struct ProgCache {
-    map: HashMap<u64, Rc<CompiledProg>>,
+    map: HashMap<u64, Rc<ProgramArtifacts>>,
     /// Last-use tick per resident key (LRU order). Empty while uncapped.
     recency: HashMap<u64, u64>,
     clock: u64,
@@ -304,7 +338,7 @@ impl ProgCache {
         self.recency.insert(key, self.clock);
     }
     /// Look up a compiled program, recording the hit/miss and refreshing its LRU position.
-    pub fn get(&mut self, key: u64) -> Option<Rc<CompiledProg>> {
+    pub fn get(&mut self, key: u64) -> Option<Rc<ProgramArtifacts>> {
         let p = self.map.get(&key).cloned();
         if p.is_some() {
             self.hits += 1;
@@ -323,7 +357,7 @@ impl ProgCache {
         self.map.is_empty()
     }
     /// Insert or replace a compiled program, evicting LRU entries past the cap.
-    pub fn insert(&mut self, key: u64, cp: Rc<CompiledProg>) {
+    pub fn insert(&mut self, key: u64, cp: Rc<ProgramArtifacts>) {
         self.map.insert(key, cp);
         // Uncapped: no LRU bookkeeping at all (see `touch`).
         if self.cap == usize::MAX {
@@ -370,41 +404,36 @@ fn global_program_key(dev: &crate::runtime::device::Compiled, content_key: u64) 
     h.finish()
 }
 
-/// Re-intern a compiled program's arena-independent artifacts in `ctx`.
+/// FNV-1a over the rendered source: the PROGRAM node's identity tag.
 ///
-/// The PROGRAM node's `srcs` are part of its interning identity and therefore
-/// part of its `CALL`'s identity. Two kernels can share the same [`ProgramInfo`]
-/// (the name only encodes the loop structure, and the grid is the same), while
-/// their rendered sources differ; a PROGRAM node without srcs would intern both
-/// to the same uop, so `CALL(program, args)` would collide as well and the
-/// second kernel would silently run the first one's code. Keep the rendered
-/// source on the node (the compiled bytes already live in `CompiledProg::elf`,
-/// so they are not duplicated per call).
-fn reimport_program(ctx: &mut UOpCtx, pi: &ProgramInfo, source: &str) -> UopId {
-    let source_uop = ctx.uop(
-        Ops::Source,
-        Some(crate::dtype::VOID),
-        vec![],
-        Arg::Str(source.to_string()),
-    );
-    ctx.uop(
-        Ops::Program,
-        Some(crate::dtype::VOID),
-        vec![source_uop],
-        pi.to_arg(),
-    )
+/// A [`ProgramInfo`] does not identify the rendered source (the name only
+/// encodes the loop structure, and the grid is the same), so two kernels with
+/// different code must not intern to the same PROGRAM uop — `CALL(program,
+/// args)` would then collide and the second kernel would silently run the
+/// first one's code. The source hash is the one field that distinguishes them
+/// without storing the source, the binary or the kernel AST in the graph.
+fn source_id(source: &str) -> u64 {
+    source.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
-/// Re-intern a cached program's arena-independent artifacts in `ctx`.
-fn reuse_program(ctx: &mut UOpCtx, p: &CompiledProg) -> Rc<CompiledProg> {
-    let prg = reimport_program(ctx, &p.pi, &p.source);
+/// Bind cached artifacts to an arena: intern the CALLable PROGRAM node.
+///
+/// The node has no `srcs`; its identity is `(ProgramInfo, source hash)`, so a
+/// cache hit and a fresh compile of the same kernel intern to the same node,
+/// while distinct kernels stay distinct.
+fn bind_program(ctx: &mut UOpCtx, art: Rc<ProgramArtifacts>) -> Rc<CompiledProg> {
+    let uop = ctx.uop_tag(
+        Ops::Program,
+        Some(crate::dtype::VOID),
+        vec![],
+        art.pi.to_arg(),
+        Arg::UInt(source_id(&art.source)),
+    );
     Rc::new(CompiledProg {
-        uop: prg,
-        pi: p.pi.clone(),
-        elf: p.elf.clone(),
-        source: p.source.clone(),
-        elf_key: p.elf_key,
-        host: p.host.clone(),
+        uop,
+        artifacts: art,
     })
 }
 
@@ -412,7 +441,6 @@ fn reuse_program(ctx: &mut UOpCtx, p: &CompiledProg) -> Rc<CompiledProg> {
 struct PreparedProgram {
     key: u64,
     gkey: u64,
-    sunk: UopId,
     lst: Vec<UopId>,
     pi: ProgramInfo,
     src_text: String,
@@ -421,7 +449,7 @@ struct PreparedProgram {
 
 enum Prepared {
     /// Cache/global hit or a host-dispatch kernel: no compilation needed.
-    Ready(Rc<CompiledProg>),
+    Ready(Rc<ProgramArtifacts>),
     Compile(Box<PreparedProgram>),
 }
 
@@ -544,34 +572,31 @@ fn render_cache_key(ctx: &UOpCtx, gkey: u64) -> Option<String> {
 /// Rebuild a `CompiledProg` from a rendered-cache entry. The PTX itself comes
 /// from the compiler's source-keyed disk cache.
 fn program_from_rendered(
-    ctx: &mut UOpCtx,
     entry: RenderedEntry,
     dev: &Rc<crate::runtime::device::Compiled>,
     cache: &mut ProgCache,
     key: u64,
     gkey: u64,
-) -> Rc<CompiledProg> {
+) -> Rc<ProgramArtifacts> {
     let pi = entry.pi();
     let signature = entry.signature();
     let lib = dev.compiler.compile_cached(&entry.source);
-    let prg = reimport_program(ctx, &pi, &entry.source);
     let elf = Rc::new(TinyElf {
         lib,
         name: to_function_name_pub(&pi.name),
         signature,
     });
     let elf_key = crate::runtime::device::elf_key(&elf);
-    let cp = Rc::new(CompiledProg {
-        uop: prg,
+    let art = Rc::new(ProgramArtifacts {
         pi,
         elf,
         source: entry.source,
         elf_key,
         host: None,
     });
-    cache.insert(key, cp.clone());
-    GLOBAL_PROGS.with(|g| g.borrow_mut().insert(gkey, cp.clone()));
-    cp
+    cache.insert(key, art.clone());
+    GLOBAL_PROGS.with(|g| g.borrow_mut().insert(gkey, art.clone()));
+    art
 }
 
 /// Render one kernel and return either a ready program or the source to compile.
@@ -588,31 +613,26 @@ fn prepare_program(
         crate::engine::prof::acc("codegen.ast_nodes", ctx.toposort(&ast).len() as f64);
     }
     if let Some(p) = cache.get(key) {
-        // The cached program may have been compiled in a different arena (the key
-        // is content-based by design), so its `uop` id is not valid here. The
-        // expensive artifacts (`elf`, `pi`) are arena-independent; re-intern a
-        // fresh PROGRAM node in this ctx and reuse them (no re-lower/re-render/
-        // re-compile).
-        return Prepared::Ready(reuse_program(ctx, &p));
+        // The artifacts are arena-independent (the key is content-based by
+        // design); the caller binds them to this ctx with a fresh PROGRAM node.
+        return Prepared::Ready(p);
     }
     if let Some(p) = GLOBAL_PROGS.with(|g| g.borrow_mut().get(gkey)) {
         crate::engine::prof::count("codegen.global_prog_hit");
         cache.insert(key, p.clone());
-        return Prepared::Ready(reuse_program(ctx, &p));
+        return Prepared::Ready(p);
     }
     // Host-dispatch kernel (library GEMM): no rendering/compilation. The AST is
     // still walked for its buffer slots so the executor can resolve `bufs`.
     if let Some(gemm) = crate::schedule::host_gemm::host_gemm_of(ctx, &ast) {
         let pi = program_info_from_sink(ctx, ast.clone());
         let host = gemm.to_data();
-        // Same interning caveat as `reimport_program`: two host GEMMs can share
-        // a name/grid while differing in the contraction, and the host op is not
-        // part of `ProgramInfo`. Give the node the dispatch as its source so the
-        // `CALL`s cannot collide.
+        // Two host GEMMs can share a name/grid while differing in the
+        // contraction, and the host op is not part of `ProgramInfo`. The
+        // dispatch string is the artifact's source, so the source hash keeps
+        // their PROGRAM nodes (and CALLs) distinct.
         let source = format!("host_gemm:{host:?}");
-        let prg = reimport_program(ctx, &pi, &source);
-        let cp = Rc::new(CompiledProg {
-            uop: prg,
+        let art = Rc::new(ProgramArtifacts {
             pi,
             elf: Rc::new(TinyElf {
                 lib: Vec::new(),
@@ -623,9 +643,9 @@ fn prepare_program(
             elf_key: 0,
             host: Some(host),
         });
-        cache.insert(key, cp.clone());
-        GLOBAL_PROGS.with(|g| g.borrow_mut().insert(gkey, cp.clone()));
-        return Prepared::Ready(cp);
+        cache.insert(key, art.clone());
+        GLOBAL_PROGS.with(|g| g.borrow_mut().insert(gkey, art.clone()));
+        return Prepared::Ready(art);
     }
     // Rendered-source cache: rendering a kernel is ~30 individual graph
     // rewrites (~4 s over a ViT train step), while the compiled PTX is already
@@ -639,8 +659,7 @@ fn prepare_program(
             .and_then(|t| RenderedEntry::from_json(&t))
     {
         crate::engine::prof::count("codegen.render_cache_hit");
-        let cp = program_from_rendered(ctx, entry, dev, cache, key, gkey);
-        return Prepared::Ready(cp);
+        return Prepared::Ready(program_from_rendered(entry, dev, cache, key, gkey));
     }
     crate::engine::prof::count("codegen.misses");
     let render_t = crate::engine::prof::enabled().then(std::time::Instant::now);
@@ -727,7 +746,6 @@ fn prepare_program(
     Prepared::Compile(Box::new(PreparedProgram {
         key,
         gkey,
-        sunk,
         lst,
         pi,
         src_text,
@@ -741,40 +759,15 @@ fn finish_program(
     p: PreparedProgram,
     lib: Vec<u8>,
     cache: &mut ProgCache,
-) -> Rc<CompiledProg> {
+) -> Rc<ProgramArtifacts> {
     let PreparedProgram {
         key,
         gkey,
-        sunk,
         lst,
         pi,
         src_text,
         dev: _,
     } = p;
-    let linear_uop = ctx.uop(
-        Ops::Linear,
-        Some(crate::dtype::VOID),
-        lst.clone(),
-        Arg::None,
-    );
-    let source_uop = ctx.uop(
-        Ops::Source,
-        Some(crate::dtype::VOID),
-        vec![],
-        Arg::Str(src_text.clone()),
-    );
-    let binary_uop = ctx.uop(
-        Ops::Binary,
-        Some(crate::dtype::VOID),
-        vec![source_uop.clone()],
-        Arg::Bytes(lib.clone()),
-    );
-    let prg = ctx.uop(
-        Ops::Program,
-        Some(crate::dtype::VOID),
-        vec![sunk, linear_uop, source_uop, binary_uop],
-        pi.to_arg(),
-    );
     let signature = signature_from_linear(ctx, &lst);
     let elf = Rc::new(TinyElf {
         lib,
@@ -782,17 +775,16 @@ fn finish_program(
         signature,
     });
     let elf_key = crate::runtime::device::elf_key(&elf);
-    let cp = Rc::new(CompiledProg {
-        uop: prg,
+    let art = Rc::new(ProgramArtifacts {
         pi,
         elf,
         source: src_text,
         elf_key,
         host: None,
     });
-    cache.insert(key, cp.clone());
-    GLOBAL_PROGS.with(|g| g.borrow_mut().insert(gkey, cp.clone()));
-    cp
+    cache.insert(key, art.clone());
+    GLOBAL_PROGS.with(|g| g.borrow_mut().insert(gkey, art.clone()));
+    art
 }
 
 /// `to_program` (codegen/__init__.py:500) — cached do_to_program. The device
@@ -805,10 +797,11 @@ pub fn to_program(
     cache: &mut ProgCache,
 ) -> Rc<CompiledProg> {
     match prepare_program(ctx, ast, dev, cache) {
-        Prepared::Ready(cp) => cp,
+        Prepared::Ready(art) => bind_program(ctx, art),
         Prepared::Compile(p) => {
             let lib = dev.compiler.compile_cached(&p.src_text);
-            finish_program(ctx, *p, lib, cache)
+            let art = finish_program(ctx, *p, lib, cache);
+            bind_program(ctx, art)
         }
     }
 }
@@ -845,8 +838,8 @@ pub fn compile_linear(
             crate::engine::prof::add("codegen.prepare", t.elapsed().as_secs_f64());
         }
         match prepared {
-            Prepared::Ready(cp) => {
-                ready.insert(c.id(), cp);
+            Prepared::Ready(art) => {
+                ready.insert(c.id(), bind_program(ctx, art));
             }
             Prepared::Compile(p) => pending.push((c.id(), *p)),
         }
@@ -878,8 +871,8 @@ pub fn compile_linear(
         }
         // Phase 3: build the PROGRAM/ELF nodes (serially, needs the arena).
         for (i, (cid, p)) in pending.into_iter().enumerate() {
-            let cp = finish_program(ctx, p, libs[i].take().unwrap(), cache);
-            ready.insert(cid, cp);
+            let art = finish_program(ctx, p, libs[i].take().unwrap(), cache);
+            ready.insert(cid, bind_program(ctx, art));
         }
     }
     let mut replaced = false;
@@ -896,9 +889,10 @@ pub fn compile_linear(
                 ctx.arg_of(c).clone(),
             );
             // Two programs with the same CALL id means the PROGRAM identity
-            // collided (the `reimport_program` bug class): the later insert
-            // would silently replace the earlier kernel. Catch it in debug
-            // builds instead of returning wrong numerics.
+            // collided (two kernels whose `ProgramInfo` matches but whose
+            // source hash should have differed): the later insert would
+            // silently replace the earlier kernel. Catch it in debug builds
+            // instead of returning wrong numerics.
             #[cfg(debug_assertions)]
             if let Some(prev) = progs.get(&new_call.id())
                 && prev.elf_key != cp.elf_key
@@ -1565,15 +1559,28 @@ mod tests {
     fn cached_programs_keep_their_identity() {
         let mut ctx = UOpCtx::new();
         let pi = test_pi();
-        let a = reimport_program(&mut ctx, &pi, "kernel A");
-        let b = reimport_program(&mut ctx, &pi, "kernel B");
+        let art = |source: &str| {
+            std::rc::Rc::new(ProgramArtifacts {
+                pi: pi.clone(),
+                elf: std::rc::Rc::new(TinyElf {
+                    lib: source.as_bytes().to_vec(),
+                    name: "k".into(),
+                    signature: Vec::new(),
+                }),
+                source: source.to_string(),
+                elf_key: source_id(source),
+                host: None,
+            })
+        };
+        let a = bind_program(&mut ctx, art("kernel A"));
+        let b = bind_program(&mut ctx, art("kernel B"));
         assert_ne!(
-            a.id(),
-            b.id(),
+            a.uop.id(),
+            b.uop.id(),
             "same ProgramInfo with a different source must not intern"
         );
-        let a2 = reimport_program(&mut ctx, &pi, "kernel A");
-        assert_eq!(a.id(), a2.id(), "the same program must intern");
+        let a2 = bind_program(&mut ctx, art("kernel A"));
+        assert_eq!(a.uop.id(), a2.uop.id(), "the same program must intern");
 
         let buf = crate::tensor::creation::new_buffer(
             &mut ctx,
@@ -1585,14 +1592,39 @@ mod tests {
         let call_a = ctx.uop(
             Ops::Call,
             Some(crate::dtype::VOID),
-            vec![a, buf.clone()],
+            vec![a.uop.clone(), buf.clone()],
             Arg::None,
         );
-        let call_b = ctx.uop(Ops::Call, Some(crate::dtype::VOID), vec![b, buf], Arg::None);
+        let call_b = ctx.uop(
+            Ops::Call,
+            Some(crate::dtype::VOID),
+            vec![b.uop.clone(), buf],
+            Arg::None,
+        );
         assert_ne!(
             call_a.id(),
             call_b.id(),
             "distinct programs on the same buffer must not share a CALL"
         );
+    }
+
+    /// A named symbolic variable never gets a kernel slot in this port (there is
+    /// no `var_vals` binding). It used to leak through as `p-1`, which rendered
+    /// an uncompilable argument on the native backends and made INTERP read 0 —
+    /// a silently wrong result on the reference backend. It must panic instead.
+    #[test]
+    #[should_panic(expected = "unbound symbolic variable")]
+    fn unbound_symbolic_variable_is_rejected() {
+        let mut ctx = UOpCtx::new();
+        let v = ctx.variable(
+            "n",
+            crate::dtype::ConstVal::Int(1),
+            crate::dtype::ConstVal::Int(16),
+            crate::dtype::INT32,
+            true,
+        );
+        let two = ctx.cint(2);
+        let sink = ctx.mul(v, two);
+        let _ = program_info_from_sink(&mut ctx, sink);
     }
 }

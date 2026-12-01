@@ -72,6 +72,14 @@ impl UOpCtx {
         }
     }
 
+    /// Drop derived memo tables that pin graph nodes (currently the
+    /// `_apply_reshape` memo). The arena itself is untouched; this only frees
+    /// scheduling scratch that a long-lived context would otherwise keep for
+    /// every distinct shape it has ever scheduled.
+    pub fn clear_derived_caches(&mut self) {
+        self.reshape_cache.clear();
+    }
+
     /// Create a context owned by a shared handle. Used by
     /// [`crate::tensor::Ctx::new`]; a plain [`UOpCtx::new`] cannot back
     /// `Tensor`s because it has no stable address to hand out.
