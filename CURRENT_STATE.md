@@ -7118,6 +7118,10 @@ every enclosing range so each loop carries the element with its own `OpPhi`;
 the inner loop's exit value feeds the outer latch. Gate:
 `vk_conv2d_{pad0,pad1,stride2,dilation2}`, `vk_conv3d_slices` and
 `vk_multi_axis_window_reduce` (all <2e-4 vs the host; before: 6 of 7 failed).
+The downstream check is tralala's own `ss_dec::tests::vk_cuda_conv3d_and_ln_parity`
+run against this branch: `conv2d` and `conv2d pad0` are now exact (max 0,
+was 1.03e-1), `conv3d` max 3e-8 (was 2.42e-1), matmul/permute/layernorm
+unchanged.
 
 The same kernel also emitted invalid SPIR-V for bool logic: `bool != true`
 became `OpINotEqual %bool` and mask AND/OR/XOR became `OpBitwiseAnd/Or/Xor` on
