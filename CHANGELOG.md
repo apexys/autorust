@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-01
+
 ### Performance
 
 - **CUDA pinned staging, D=128 flash attention and bulk f32 readbacks
