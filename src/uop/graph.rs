@@ -238,14 +238,6 @@ impl Graph {
         arg: Arg,
         tag: Arg,
     ) -> UopId {
-        if crate::helpers::env::get("AUTORUST_DBG_INTERN").is_some() {
-            use std::sync::atomic::{AtomicUsize, Ordering};
-            static N: AtomicUsize = AtomicUsize::new(0);
-            let n = N.fetch_add(1, Ordering::Relaxed);
-            if n % 200_000 == 0 {
-                eprintln!("DBG intern {n} (live {})", self.interner.len());
-            }
-        }
         let arg = normalize_arg(arg);
         let tag = normalize_arg(tag);
         // Opportunistic prune of dead weak entries so the table cannot grow
