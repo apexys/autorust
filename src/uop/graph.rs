@@ -346,6 +346,13 @@ impl Graph {
     /// JIT content key (tinygrad `ast.key`): a hash of the DAG reachable from
     /// `root`, referencing each edge by the **toposort position** of the source
     /// node rather than its arena id, so structurally identical ASTs hash equal.
+    ///
+    /// Unlike tinygrad's `ast.key`, the node `tag` is part of the hash. Tags are
+    /// not just metadata here: codegen skips optimisation for tagged kernels,
+    /// `decomp_dtype` reads tags to pick the decomposition, and `mergeable` /
+    /// `TC` tags change lowering. A cache key that ignored them could serve a
+    /// kernel compiled under a different mode (the same class of bug as the
+    /// un-sourced cached `PROGRAM` node).
     pub fn content_key(&self, root: &UopId) -> u64 {
         let order = Self::toposort_from_pub(root);
         let mut pos: HashMap<u32, u64> = HashMap::with_capacity(order.len());
@@ -358,6 +365,7 @@ impl Graph {
             (id.op as u16).hash(&mut h);
             id.dtype.0.hash(&mut h);
             id.arg.hash(&mut h);
+            id.tag.hash(&mut h);
             for s in &id.srcs {
                 pos.get(&s.id()).cloned().unwrap_or(u64::MAX).hash(&mut h);
             }
@@ -420,6 +428,27 @@ mod tests {
             ca.g.content_key(&root_a),
             cc.g.content_key(&root_c),
             "different DAGs must not collide"
+        );
+
+        // Tags change codegen (optimisation skip, dtype decomposition, mergeable
+        // kernels), so they are part of the identity even though tinygrad's
+        // `ast.key` ignores them.
+        let mut cd = UOpCtx::new();
+        let d2 = cd.cint(2);
+        let d3 = cd.cint(3);
+        let dmul = cd.uop(Ops::Mul, None, vec![d2, d3], Arg::None);
+        let d1 = cd.cint(1);
+        let root_d = cd.uop_tag(
+            Ops::Add,
+            None,
+            vec![dmul, d1],
+            Arg::None,
+            Arg::Str("mergeable".into()),
+        );
+        assert_ne!(
+            ca.g.content_key(&root_a),
+            cd.g.content_key(&root_d),
+            "a tag that changes codegen must change the content key"
         );
     }
 

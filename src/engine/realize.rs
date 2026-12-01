@@ -533,7 +533,8 @@ fn render_cache_key(ctx: &UOpCtx, gkey: u64) -> Option<String> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", ctx.settings).hash(&mut h);
-    for k in ["USE_TC", "TC_OPT", "TC_SELECT"] {
+    // Renderer knobs that change the emitted module but are not `Settings`.
+    for k in ["USE_TC", "TC_OPT", "TC_SELECT", "VK_NO_FMA", "VK_NO_UNROLL"] {
         crate::helpers::env::get(k).hash(&mut h);
     }
     build_fingerprint().hash(&mut h);
@@ -894,6 +895,22 @@ pub fn compile_linear(
                 new_srcs,
                 ctx.arg_of(c).clone(),
             );
+            // Two programs with the same CALL id means the PROGRAM identity
+            // collided (the `reimport_program` bug class): the later insert
+            // would silently replace the earlier kernel. Catch it in debug
+            // builds instead of returning wrong numerics.
+            #[cfg(debug_assertions)]
+            if let Some(prev) = progs.get(&new_call.id())
+                && prev.elf_key != cp.elf_key
+            {
+                panic!(
+                    "TGERR: CALL {} mapped to two programs ({:016x} and {:016x}, {})",
+                    new_call.id(),
+                    prev.elf_key,
+                    cp.elf_key,
+                    cp.pi.name
+                );
+            }
             progs.insert(new_call.id(), cp);
             new_calls.push(new_call);
             replaced = true;
