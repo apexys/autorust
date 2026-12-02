@@ -16,6 +16,11 @@
 //! `gidx` and writes a disjoint output region (tinygrad's independent-work-item
 //! contract). The whole module is behind the `backend_rust` feature.
 //!
+//! Kernels are compiled as edition 2021, so the runtime `rustc` may be older
+//! than the compiler used to build autorust itself. The generated source uses
+//! the edition-2021 forms (`#[no_mangle]`, `extern "C"`) and contains no let
+//! chains.
+//!
 //! Compilation is cached in memory and on disk. The disk key covers the source,
 //! the `rustc` version, the target OS/arch, and the configured `target-cpu`, so
 //! a kernel compiled for `-C target-cpu=native` is not reused on a different
@@ -59,7 +64,7 @@ fn __autorust_panic(_: &core::panic::PanicInfo) -> ! {
 // `core` is built with unwinding, so a `no_std` cdylib can still reference the
 // personality routine even though our crate is `panic=abort`. Provide a no-op
 // so `dlopen(RTLD_NOW)` resolves it; it is never called.
-#[unsafe(no_mangle)]
+#[no_mangle]
 pub extern "C" fn rust_eh_personality() {}
 
 // `sqrt` as an inline instruction: a libm call blocks LLVM from vectorizing the
@@ -75,7 +80,7 @@ unsafe fn sqrtf(x: f32) -> f32 {
 #[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 unsafe fn sqrtf(x: f32) -> f32 {
-    unsafe extern "C" {
+    extern "C" {
         fn sqrtf(x: f32) -> f32;
     }
     sqrtf(x)
@@ -92,14 +97,14 @@ unsafe fn sqrt(x: f64) -> f64 {
 #[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 unsafe fn sqrt(x: f64) -> f64 {
-    unsafe extern "C" {
+    extern "C" {
         fn sqrt(x: f64) -> f64;
     }
     sqrt(x)
 }
 
 #[cfg_attr(unix, link(name = "m"))]
-unsafe extern "C" {
+extern "C" {
     fn exp2f(x: f32) -> f32;
     fn exp2(x: f64) -> f64;
     fn log2f(x: f32) -> f32;
@@ -160,7 +165,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 fn cache_key(src: &str) -> u64 {
     let mut key = Vec::new();
-    key.extend_from_slice(b"autorust-rust-v2");
+    key.extend_from_slice(b"autorust-rust-v3");
     key.extend_from_slice(PRELUDE.as_bytes());
     key.extend_from_slice(src.as_bytes());
     key.extend_from_slice(rustc_version().as_bytes());
@@ -229,7 +234,7 @@ impl RustcCompiler {
         let out = Command::new(rustc_cmd())
             .args([
                 "--crate-type=cdylib",
-                "--edition=2024",
+                "--edition=2021",
                 "-C",
                 "opt-level=3",
                 "-C",

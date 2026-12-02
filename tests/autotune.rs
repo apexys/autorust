@@ -19,6 +19,14 @@ fn autotune_selects_a_default() {
     if cfg!(feature = "backend_rayon") {
         assert!(available.contains(&"RAYON".to_string()), "{available:?}");
     }
+    #[cfg(feature = "backend_vk")]
+    if autorust::runtime::ops_vk::available() {
+        assert!(
+            available.iter().any(|d| d == "VK" || d.starts_with("VK:")),
+            "usable Vulkan devices must be autotune candidates: {available:?}"
+        );
+        assert!(autotune::is_available("VK"), "VK must be a known device");
+    }
 
     // The suite is sized for release builds; skip the measurement in a debug
     // `cargo test` (the plumbing above is the part that should always run).

@@ -1,7 +1,7 @@
 //! Benchmark-driven default-device selection.
 //!
 //! tinygrad picks `Device.DEFAULT` from a fixed priority (CUDA → METAL → CL →
-//! RUST → CC → RAYON → INTERP). That is a good prior, but it assumes the GPU
+//! VK → RUST → CC → RAYON → INTERP). That is a good prior, but it assumes the GPU
 //! is faster — which is false on older Apple hardware, where an Intel Iris
 //! OpenCL/Metal path can lose to the multithreaded CPU backend.
 //!
@@ -93,9 +93,9 @@ pub struct DeviceBenchmark {
 
 /// Whether this build can construct `device` and it is usable right now.
 ///
-/// Indexed GPU names (`CUDA:1`, `CL:1`) are checked against the driver's
-/// device count. The interpreter is intentionally not a candidate: it is the
-/// scalar reference path, not something to select for speed.
+/// Indexed GPU names (`CUDA:1`, `CL:1`, `VK:1`) are checked against the
+/// driver's device count. The interpreter is intentionally not a candidate: it
+/// is the scalar reference path, not something to select for speed.
 pub fn is_available(device: &str) -> bool {
     let name = crate::runtime::device::canonicalize_device_name(device);
     let (base, index) = match name.split_once(':') {
@@ -117,6 +117,8 @@ pub fn is_available(device: &str) -> bool {
         "METAL" => index == Some(0) && crate::runtime::ops_metal::available(),
         #[cfg(feature = "backend_cl")]
         "CL" => index.is_some_and(crate::runtime::ops_cl::device_usable),
+        #[cfg(feature = "backend_vk")]
+        "VK" => index.is_some_and(crate::runtime::ops_vk::device_usable),
         #[cfg(feature = "backend_rust")]
         "RUST" => index == Some(0) && crate::runtime::ops_rust::available(),
         #[cfg(feature = "backend_clang")]
@@ -128,8 +130,8 @@ pub fn is_available(device: &str) -> bool {
 }
 
 /// Canonical names of every physical device this build can use, in priority
-/// order: `CUDA`, `CUDA:1`, ..., `METAL`, `CL`, `CL:1`, ..., `RUST`, `CC`,
-/// `RAYON`. `INTERP`/`CPU` are omitted.
+/// order: `CUDA`, `CUDA:1`, ..., `METAL`, `CL`, `CL:1`, ..., `VK`, `VK:1`,
+/// ..., `RUST`, `CC`, `RAYON`. `INTERP`/`CPU` are omitted.
 pub fn available_devices() -> Vec<String> {
     #[allow(unused_mut)]
     let mut out = Vec::new();
@@ -158,6 +160,14 @@ pub fn available_devices() -> Vec<String> {
                 .map(|i| indexed_name("CL", i)),
         );
     }
+    #[cfg(feature = "backend_vk")]
+    if crate::runtime::ops_vk::available() {
+        out.extend(
+            (0..crate::runtime::ops_vk::device_count())
+                .filter(|i| crate::runtime::ops_vk::device_usable(*i))
+                .map(|i| indexed_name("VK", i)),
+        );
+    }
     #[cfg(feature = "backend_rust")]
     if crate::runtime::ops_rust::available() {
         out.push("RUST".to_string());
@@ -177,7 +187,8 @@ pub fn available_devices() -> Vec<String> {
         feature = "backend_cuda",
         any(target_os = "linux", target_os = "windows")
     ),
-    feature = "backend_cl"
+    feature = "backend_cl",
+    feature = "backend_vk"
 ))]
 fn indexed_name(base: &str, index: usize) -> String {
     if index == 0 {
@@ -243,7 +254,7 @@ pub fn rank_devices() -> Vec<DeviceBenchmark> {
 /// The run is bounded (see the module docs) and its winner is cached on disk,
 /// so a second process does not repeat the suite. If no backend can complete
 /// the suite, the existing priority pick is kept
-/// (`CUDA → METAL → CL → RUST → CC → RAYON → INTERP`).
+/// (`CUDA → METAL → CL → VK → RUST → CC → RAYON → INTERP`).
 /// `AUTORUST_AUTOTUNE_QUIET=1` suppresses the progress and summary lines.
 pub fn select_fastest_device() -> String {
     let quiet = crate::helpers::env::get("AUTORUST_AUTOTUNE_QUIET").is_some();

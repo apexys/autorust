@@ -69,7 +69,7 @@ fn compile(src: &str) {
     let out = std::process::Command::new(rustc)
         .args([
             "--crate-type=cdylib",
-            "--edition=2024",
+            "--edition=2021",
             "-C",
             "opt-level=2",
             "-C",

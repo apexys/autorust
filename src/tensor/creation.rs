@@ -388,11 +388,11 @@ pub fn shape_from(args: impl super::ShapeArg) -> Shape {
 // **** constructors from host data (`Tensor.__init__` list/bytes paths -> `UOp._frompy`) ****
 
 /// Python `Device.DEFAULT` (device.py): env-configurable, else the best backend
-/// actually available. Selection priority: **CUDA → METAL (macOS) → CL → RUST
-/// → CC → RAYON → INTERP**. `ops_interp` is always compiled; `RAYON` is
-/// compiled by default (`backend_rayon`); `METAL`/`CL`/`CUDA`/`RUST`/`CC` are
-/// opt-in features and, when present and usable, win over `RAYON`. There is no
-/// ported `NV` backend.
+/// actually available. Selection priority: **CUDA → METAL (macOS) → CL → VK →
+/// RUST → CC → RAYON → INTERP**. `ops_interp` is always compiled; `RAYON` is
+/// compiled by default (`backend_rayon`); `METAL`/`CL`/`VK`/`CUDA`/`RUST`/`CC`
+/// are opt-in features and, when present and usable, win over `RAYON`. There is
+/// no ported `NV` backend.
 ///
 /// Resolved once and cached; [`set_default_device`] replaces it (that is how
 /// [`select_fastest_device`](crate::runtime::autotune::select_fastest_device)

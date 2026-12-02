@@ -64,9 +64,11 @@ pub struct CStyleLang {
     /// `float4` (cstyle.py:129) — the Stack literal base; `float4` is replaced by
     /// the vector type name (`(float4)` clang/opencl, `make_float4` CUDA).
     float4: &'static str,
-    /// Rust target: emit a `#[unsafe(no_mangle)] extern "C"` function instead of
-    /// C. The kernel takes the fixed `(bufs, vals, gidx)` ABI and extracts typed
-    /// pointers in its prologue (see [`render_rust`]).
+    /// Rust target: emit a `#[no_mangle] extern "C"` function instead of C.
+    /// The kernel takes the fixed `(bufs, vals, gidx)` ABI and extracts typed
+    /// pointers in its prologue (see [`render_rust`]). The generated kernel is
+    /// edition-2021-compatible so the runtime `rustc` can be older than the
+    /// compiler that built autorust.
     rust: bool,
     /// CPU C target: the fixed `(bufs, vals, gidx)` ABI, `gidx` chunking, and
     /// portable vector types. Works with clang and gcc (see [`render_cpu_c`]).
@@ -1436,7 +1438,7 @@ fn render_cstyle(ctx: &mut UOpCtx, lst: &[UopId], lang: &CStyleLang) -> String {
             body
         };
         return format!(
-            "#[unsafe(no_mangle)]\n\
+            "#[no_mangle]\n\
              #[allow(dead_code, unused_mut, unused_variables, unused_parens, non_snake_case, unsafe_op_in_unsafe_fn)]\n\
              pub unsafe extern \"C\" fn {name}(\n    \
                  bufs: *const *mut u8,\n    \

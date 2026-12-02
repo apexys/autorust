@@ -77,7 +77,10 @@ pub fn emit_rust(built: &BuiltPlan) -> String {
         // modules below provide the namespace instead.
         let src: String = src
             .lines()
-            .filter(|l| !l.trim().starts_with("#[unsafe(no_mangle)]"))
+            .filter(|l| {
+                let line = l.trim();
+                !line.starts_with("#[unsafe(no_mangle)]") && !line.starts_with("#[no_mangle]")
+            })
             .collect::<Vec<_>>()
             .join("\n");
         writeln!(out, "pub mod k{i} {{").unwrap();
