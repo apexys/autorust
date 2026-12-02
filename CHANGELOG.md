@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-02
+
+### Fixed
+
+- **Vulkan is an autotune candidate.** `autotune::is_available("VK")` and
+  `autotune::available_devices()` now recognize usable Vulkan devices, so
+  `select_fastest_device()` benchmarks `VK` alongside CUDA/CL/Metal/RUST/CC/
+  RAYON instead of silently omitting it. Device priority places VK after the
+  vendor GPU APIs and before the CPU backends, matching
+  `pick_device_with_gpus()`.
+- **The `RUST` backend compiles kernels as edition 2021.** Kernel sources are
+  rendered with the edition-2021 forms (`#[no_mangle]`, `extern "C"`) and
+  `rustc` is invoked with `--edition=2021`, so the runtime compiler may be older
+  than the edition-2024 compiler used to build autorust. The generated kernels
+  contain no let chains.
+
 ## [0.5.1] - 2026-12-01
 
 ### Performance
